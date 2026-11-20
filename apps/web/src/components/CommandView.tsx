@@ -41,6 +41,7 @@ const AGENTS: Record<string, string> = {
   claudeAgent: "Claude",
   claudex: "Claudex",
   grok: "Grok",
+  antigravity: "Antigravity",
   gemini: "Gemini",
   opencode: "OpenCode",
 };

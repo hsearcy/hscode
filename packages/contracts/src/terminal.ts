@@ -186,6 +186,7 @@ const TerminalActivityEvent = Schema.Struct({
       Schema.Literal("claude"),
       Schema.Literal("claudex"),
       Schema.Literal("grok"),
+      Schema.Literal("antigravity"),
     ]),
   ),
   agentState: Schema.NullOr(
@@ -209,6 +210,7 @@ const TerminalCliSessionEvent = Schema.Struct({
     Schema.Literal("claude"),
     Schema.Literal("claudex"),
     Schema.Literal("grok"),
+    Schema.Literal("antigravity"),
   ]),
   sessionId: Schema.NullOr(Schema.String.check(Schema.isNonEmpty())),
   summary: Schema.NullOr(Schema.String),

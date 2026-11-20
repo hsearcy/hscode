@@ -118,7 +118,8 @@ function normalizeTerminalCliKinds(
         (cliKind === "codex" ||
           cliKind === "claude" ||
           cliKind === "claudex" ||
-          cliKind === "grok"),
+          cliKind === "grok" ||
+          cliKind === "antigravity"),
     )
     .filter(([terminalId]) => validTerminalIdSet.has(terminalId))
     .toSorted(([leftId], [rightId]) => leftId.localeCompare(rightId));
@@ -176,6 +177,7 @@ function generatedTerminalTitleBase(cliKind: TerminalCliKind | null): string {
   if (cliKind === "claude") return "Claude";
   if (cliKind === "claudex") return "Claudex";
   if (cliKind === "grok") return "Grok";
+  if (cliKind === "antigravity") return "Antigravity";
   return "Terminal";
 }
 

@@ -11,6 +11,7 @@ import {
   collectTailTurnIds,
   resolveTailUserMessageEditTarget,
 } from "@t3tools/shared/conversationEdit";
+import { usesSessionIdLaunch } from "@t3tools/shared/terminalThreads";
 import { Effect } from "effect";
 
 import { OrchestrationCommandInvariantError } from "./Errors.ts";
@@ -283,7 +284,10 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
           lastKnownPr: command.lastKnownPr,
           handoff: null,
           ...(command.cliKind !== undefined ? { cliKind: command.cliKind } : {}),
-          ...(command.interactionMode === "terminal-cli"
+          ...(command.interactionMode === "terminal-cli" &&
+          (command.cliSessionId !== undefined ||
+            command.cliKind === undefined ||
+            usesSessionIdLaunch(command.cliKind))
             ? {
                 cliSessionId: command.cliSessionId ?? crypto.randomUUID(),
               }

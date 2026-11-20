@@ -29,6 +29,23 @@ describe("terminalThreads", () => {
       title: "Grok",
     });
   });
+
+  it("recognizes Antigravity (agy) as a terminal command", () => {
+    expect(terminalCliKindFromValue("antigravity")).toBe("antigravity");
+    expect(defaultTerminalTitleForCliKind("antigravity")).toBe("Antigravity");
+    expect(
+      deriveTerminalCommandIdentity("agy --conversation 550e8400-e29b-41d4-a716-446655440000"),
+    ).toEqual({
+      cliKind: "antigravity",
+      iconKey: "antigravity",
+      title: "Antigravity",
+    });
+    expect(deriveTerminalCommandIdentity("/home/user/.local/bin/agy")).toEqual({
+      cliKind: "antigravity",
+      iconKey: "antigravity",
+      title: "Antigravity",
+    });
+  });
 });
 
 describe("isTerminalTitleBusySignal", () => {

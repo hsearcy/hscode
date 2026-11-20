@@ -278,7 +278,7 @@ export interface TerminalActivity {
   threadId: string;
   terminalId: string;
   hasRunningSubprocess: boolean;
-  cliKind: "claude" | "claudex" | "codex" | "grok" | null;
+  cliKind: "claude" | "claudex" | "codex" | "grok" | "antigravity" | null;
   agentState: TerminalAgentState;
   updatedAt: string;
 }

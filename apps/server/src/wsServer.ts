@@ -142,6 +142,7 @@ function isLegacyTruncatedCliTitle(title: string, summary: string): boolean {
 
 const CODEX_SESSION_ID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu;
+const ANTIGRAVITY_SESSION_ID_PATTERN = /^[a-zA-Z0-9_-]+$/;
 
 /**
  * ServerShape - Service API for server lifecycle control.
@@ -2621,6 +2622,12 @@ export const createServer = Effect.fn(function* (): Effect.fn.Return<
             initialCommand = launched
               ? `${command} --resume ${cliSessionId}`
               : `${command} --session-id ${cliSessionId}`;
+          } else if (cliKind === "antigravity") {
+            const command = managedLaunchCommandNameForCliKind(cliKind);
+            initialCommand =
+              launched && cliSessionId && ANTIGRAVITY_SESSION_ID_PATTERN.test(cliSessionId)
+                ? `${command} --conversation ${cliSessionId}`
+                : command;
           } else {
             initialCommand = !launched
               ? "codex"

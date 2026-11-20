@@ -12,7 +12,7 @@ import {
 import { TerminalSquare } from "~/lib/icons";
 import { cn } from "~/lib/utils";
 
-import { ClaudeAI, Grok, OpenAI } from "../Icons";
+import { AntigravityIcon, ClaudeAI, Grok, OpenAI } from "../Icons";
 
 interface TerminalIdentityIconProps {
   iconKey: TerminalIconKey;
@@ -43,7 +43,9 @@ export default function TerminalIdentityIcon({ iconKey, className }: TerminalIde
         ? ClaudeAI
         : iconKey === "grok"
           ? Grok
-          : TerminalSquare;
+          : iconKey === "antigravity"
+            ? AntigravityIcon
+            : TerminalSquare;
 
   return (
     <span className={cn("inline-flex shrink-0 items-center justify-center", className)}>

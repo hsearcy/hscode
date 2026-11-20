@@ -3,9 +3,9 @@ import os from "node:os";
 import path from "node:path";
 import type { CodexSessionMetadataReader } from "./codexSessionMetadata";
 
-// Reads what a CLI session saved to its own transcript (Claude/Grok JSONL,
-// Codex rollout). Unlike a PTY replay, this is the exact text the CLI showed,
-// independent of terminal width or history truncation.
+// Reads what a CLI session saved to its own transcript (Claude/Grok/Antigravity
+// JSONL, Codex rollout). Unlike a PTY replay, this is the exact text the CLI
+// showed, independent of terminal width or history truncation.
 
 export interface SavedTurnActivity {
   state: "working" | "review";
@@ -26,39 +26,48 @@ export function parseLastTurnActivity(content: string, kind: string): SavedTurnA
   for (let index = lines.length - 1; index >= 0; index--) {
     try {
       const record = JSON.parse(lines[index]!);
-      if (!Number.isFinite(Date.parse(record.timestamp))) continue;
+      const at = timestampOf(record);
+      if (!at) continue;
       if (kind === "codex") {
         const payload = record.payload;
         if (
           record.type === "event_msg" &&
           ["task_complete", "turn_aborted"].includes(payload?.type)
         )
-          return { state: "review", at: record.timestamp };
+          return { state: "review", at };
         if (
           record.type === "response_item" &&
           payload?.role === "assistant" &&
           payload.phase === "final_answer"
         )
-          return { state: "review", at: record.timestamp };
+          return { state: "review", at };
         if (
           (record.type === "event_msg" && payload?.type === "task_started") ||
           record.type === "response_item"
         )
-          return { state: "working", at: record.timestamp };
+          return { state: "working", at };
       } else if (kind === "claude" || kind === "claudex") {
         if (
           record.type === "system" &&
           ["turn_duration", "stop_hook_summary"].includes(record.subtype)
         )
-          return { state: "review", at: record.timestamp };
+          return { state: "review", at };
         if (record.type === "assistant")
           return {
             state: ["end_turn", "stop_sequence"].includes(record.message?.stop_reason)
               ? "review"
               : "working",
-            at: record.timestamp,
+            at,
           };
-        if (record.type === "user") return { state: "working", at: record.timestamp };
+        if (record.type === "user") return { state: "working", at };
+      } else if (kind === "antigravity") {
+        if (record.type === "PLANNER_RESPONSE") {
+          const hasToolCalls = Array.isArray(record.tool_calls) && record.tool_calls.length > 0;
+          const done = record.status === "DONE" || record.status === undefined;
+          return { state: !hasToolCalls && done ? "review" : "working", at };
+        }
+        if (record.type === "USER_INPUT" || record.type === "GENERIC")
+          return { state: "working", at };
       }
     } catch {
       /* Ignore incomplete records. */
@@ -149,6 +158,11 @@ function joinText(content: unknown): string {
 
 /** Visible assistant text of one transcript record, or null (tools, reasoning, other roles). */
 function assistantText(record: any, kind: string): string | null {
+  if (kind === "antigravity") {
+    if (record.type !== "PLANNER_RESPONSE") return null;
+    const text = joinText(record.content).trim();
+    return text ? text : null;
+  }
   const message =
     kind === "codex"
       ? record.type === "response_item"
@@ -188,6 +202,11 @@ function submittedPromptText(record: any, kind: string): string | null {
     // injected (<user_info>, <system-reminder>, images from tool results).
     const query = /<user_query>([\s\S]*?)<\/user_query>/.exec(joinText(record.content));
     content = query ? query[1] : null;
+  } else if (kind === "antigravity") {
+    if (record.type !== "USER_INPUT" || record.source === "SYSTEM") return null;
+    const raw = joinText(record.content);
+    const tagged = /<USER_REQUEST>([\s\S]*?)<\/USER_REQUEST>/.exec(raw);
+    content = tagged ? tagged[1] : raw;
   } else {
     if (record.type !== "user" || record.isMeta || record.isSidechain) return null;
     content = record.message?.content;
@@ -211,9 +230,8 @@ export interface SavedTurn {
 }
 
 function timestampOf(record: any): string | null {
-  return typeof record.timestamp === "string" && Number.isFinite(Date.parse(record.timestamp))
-    ? record.timestamp
-    : null;
+  const value = typeof record.timestamp === "string" ? record.timestamp : record.created_at;
+  return typeof value === "string" && Number.isFinite(Date.parse(value)) ? value : null;
 }
 
 /**
@@ -289,9 +307,11 @@ export class CliTranscriptLocator {
     }
     if (!kind || !sessionId || !/^[a-zA-Z0-9_-]+$/.test(sessionId)) return null;
     const home =
-      kind === "grok"
-        ? process.env.GROK_HOME || path.join(os.homedir(), ".grok")
-        : process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude");
+      kind === "antigravity"
+        ? process.env.ANTIGRAVITY_CLI_HOME || path.join(os.homedir(), ".gemini", "antigravity-cli")
+        : kind === "grok"
+          ? process.env.GROK_HOME || path.join(os.homedir(), ".grok")
+          : process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude");
     const key = `${kind}:${home}:${sessionId}`;
     let file = this.paths.get(key);
     if (file) {
@@ -301,6 +321,21 @@ export class CliTranscriptLocator {
       } catch {
         this.paths.delete(key);
       }
+    }
+    if (kind === "antigravity") {
+      const logsDir = path.join(home, "brain", sessionId, ".system_generated", "logs");
+      for (const name of ["transcript_full.jsonl", "transcript.jsonl"]) {
+        const candidate = path.join(logsDir, name);
+        try {
+          await stat(candidate);
+          if (this.paths.size >= 200) this.paths.delete(this.paths.keys().next().value!);
+          this.paths.set(key, candidate);
+          return candidate;
+        } catch {
+          /* Try fallback filename. */
+        }
+      }
+      return null;
     }
     const pattern =
       kind === "grok"

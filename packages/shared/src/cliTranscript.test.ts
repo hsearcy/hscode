@@ -277,5 +277,74 @@ describe("saved assistant responses", () => {
       expect(parseLastTurn(user("<user_info>x</user_info>"), "grok").prompt).toBeNull();
       expect(await readLastTurn("/nonexistent/session.jsonl", "grok")).toBeNull();
     });
+
+    it("reads Antigravity turns, prompts, and activity state", () => {
+      const content =
+        line({
+          step_index: 0,
+          source: "USER_EXPLICIT",
+          type: "USER_INPUT",
+          status: "DONE",
+          created_at: "2026-11-20T17:07:05Z",
+          content:
+            "<USER_REQUEST>\nAdd Antigravity terminal threads\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\ntime\n</ADDITIONAL_METADATA>",
+        }) +
+        line({
+          step_index: 1,
+          source: "MODEL",
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+          created_at: "2026-11-20T17:07:06Z",
+          thinking: "internal reasoning",
+          tool_calls: [{ name: "read_file", args: {} }],
+        }) +
+        line({
+          step_index: 2,
+          source: "MODEL",
+          type: "GENERIC",
+          status: "DONE",
+          created_at: "2026-11-20T17:07:07Z",
+          content: "file contents",
+        }) +
+        line({
+          step_index: 3,
+          source: "SYSTEM",
+          type: "SYSTEM_MESSAGE",
+          status: "DONE",
+          created_at: "2026-11-20T17:07:08Z",
+          content: "reminder",
+        }) +
+        line({
+          step_index: 4,
+          source: "MODEL",
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+          created_at: "2026-11-20T17:07:10Z",
+          content: "Antigravity terminal threads are ready.",
+        });
+      expect(parseLastTurn(content, "antigravity")).toEqual({
+        prompt: { text: "Add Antigravity terminal threads", at: "2026-11-20T17:07:05Z" },
+        responses: [
+          { text: "Antigravity terminal threads are ready.", at: "2026-11-20T17:07:10Z" },
+        ],
+        truncated: false,
+      });
+      expect(parseLastResponse(content, "antigravity")).toMatchObject({
+        text: "Antigravity terminal threads are ready.",
+        at: "2026-11-20T17:07:10Z",
+        activity: { state: "review", at: "2026-11-20T17:07:10Z" },
+      });
+      expect(
+        parseLastTurnActivity(
+          line({
+            type: "PLANNER_RESPONSE",
+            status: "DONE",
+            created_at: "2026-11-20T17:07:06Z",
+            tool_calls: [{ name: "run_command" }],
+          }),
+          "antigravity",
+        ),
+      ).toEqual({ state: "working", at: "2026-11-20T17:07:06Z" });
+    });
   });
 });

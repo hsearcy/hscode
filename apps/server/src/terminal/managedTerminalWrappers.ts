@@ -100,11 +100,25 @@ _t3code_extract_event() {
   printf '%s' "$_t3code_hook_input" | sed -n "s/.*\\\"$1\\\"[[:space:]]*:[[:space:]]*\\\"\\([^\\\"]*\\)\\\".*/\\1/p" | head -n 1
 }
 
-# Outside an HS Code terminal the managed Grok plugin may still load (it lives
-# under ~/.grok/plugins). Consume stdin, then no-op so we never write OSC into
-# a foreign TUI.
-if [ -z "\${T3CODE_TERMINAL_EVENT_SINK:-}" ] && [ -z "\${T3CODE_TERMINAL_CLI_KIND:-}" ] && [ -z "\${T3CODE_TERMINAL_TTY:-}" ]; then
+# Outside an HS Code terminal the managed Grok or Antigravity plugin may still
+# load (they live under ~/.grok/plugins and ~/.gemini/config/plugins). Consume
+# stdin, then no-op so we never write OSC into a foreign TUI. Antigravity hooks
+# still expect a JSON object on stdout.
+_t3code_antigravity_conversation_id="$(_t3code_extract_event conversationId)"
+_t3code_is_antigravity=0
+if [ -n "$_t3code_antigravity_conversation_id" ] || [ "\${T3CODE_TERMINAL_CLI_KIND:-}" = "antigravity" ]; then
+  _t3code_is_antigravity=1
+fi
+
+_t3code_finish() {
+  if [ "$_t3code_is_antigravity" = "1" ]; then
+    printf '{}\\n'
+  fi
   exit 0
+}
+
+if [ -z "\${T3CODE_TERMINAL_EVENT_SINK:-}" ] && [ -z "\${T3CODE_TERMINAL_CLI_KIND:-}" ] && [ -z "\${T3CODE_TERMINAL_TTY:-}" ]; then
+  _t3code_finish
 fi
 
 _t3code_event="$(_t3code_extract_event hook_event_name)"
@@ -131,6 +145,7 @@ fi
 
 case "$_t3code_event" in
   user_prompt_submit|UserPromptSubmit) _t3code_event="UserPromptSubmit" ;;
+  pre_invocation|PreInvocation|post_invocation|PostInvocation) _t3code_event="Start" ;;
   session_start|SessionStart) _t3code_event="SessionStart" ;;
   post_tool_use|PostToolUse) _t3code_event="PostToolUse" ;;
   post_tool_use_failure|PostToolUseFailure) _t3code_event="PostToolUseFailure" ;;
@@ -145,7 +160,7 @@ if [ -z "$_t3code_subagent" ]; then
   _t3code_subagent="$(_t3code_extract_event subagent_type)"
 fi
 if [ -n "$_t3code_subagent" ] && [ "$_t3code_subagent" != "null" ]; then
-  exit 0
+  _t3code_finish
 fi
 
 # Codex fires notify for EVERY thread completing inside the process —
@@ -185,7 +200,9 @@ _t3code_emit_osc() {
   if [ -w /dev/tty ]; then
     printf '%b' "$_t3code_sequence" > /dev/tty 2>/dev/null && return
   fi
-  printf '%b' "$_t3code_sequence"
+  if [ "$_t3code_is_antigravity" != "1" ]; then
+    printf '%b' "$_t3code_sequence"
+  fi
 }
 
 # Encode {cliKind, sessionId, summary, cwd} and push it up the unified CLI meta
@@ -284,6 +301,14 @@ _t3code_emit_grok_meta() {
   _t3code_emit_cli_meta_payload "grok" "$_t3code_session_id" "" "$_t3code_cwd"
 }
 
+_t3code_emit_antigravity_meta() {
+  if [ -z "$_t3code_antigravity_conversation_id" ]; then
+    return
+  fi
+  _t3code_cwd="$(_t3code_extract_event cwd)"
+  _t3code_emit_cli_meta_payload "antigravity" "$_t3code_antigravity_conversation_id" "" "$_t3code_cwd"
+}
+
 case "$_t3code_event" in
   UserPromptSubmit)
     _t3code_emit_osc '${buildHookOscSequence("Start")}'
@@ -292,16 +317,19 @@ case "$_t3code_event" in
     # flushes the fresh summary up to the sidebar.
     _t3code_emit_claude_meta
     _t3code_emit_grok_meta
+    _t3code_emit_antigravity_meta
     ;;
   PostToolUse|PostToolUseFailure|Start)
     _t3code_emit_osc '${buildHookOscSequence("Start")}'
     _t3code_emit_grok_meta
+    _t3code_emit_antigravity_meta
     ;;
   Stop)
     _t3code_emit_osc '${buildHookOscSequence("Stop")}'
     _t3code_emit_claude_meta
     _t3code_emit_codex_turn_meta
     _t3code_emit_grok_meta
+    _t3code_emit_antigravity_meta
     ;;
   SessionStart)
     # SessionStart fires on startup, --resume, /clear, and compact. None of
@@ -311,6 +339,7 @@ case "$_t3code_event" in
     # an idle managed agent sitting at the prompt.
     _t3code_emit_claude_meta
     _t3code_emit_grok_meta
+    _t3code_emit_antigravity_meta
     ;;
   PermissionRequest|PreToolUse)
     _t3code_emit_osc '${buildHookOscSequence("PermissionRequest")}'
@@ -353,6 +382,7 @@ case "$_t3code_event" in
       "$(_t3code_extract_event cwd)"
     ;;
 esac
+_t3code_finish
 `;
 }
 
@@ -417,6 +447,51 @@ function buildGrokWrapperScript(input: { pluginDir: string; targetPath: string }
     'if [ -n "$_t3code_grok_home" ]; then',
     '  mkdir -p "$_t3code_grok_home/plugins"',
     `  ln -sfn ${shellQuote(input.pluginDir)} "$_t3code_grok_home/plugins/hscode-terminal"`,
+    "fi",
+    `exec ${shellQuote(input.targetPath)} "$@"`,
+  ].join("\n");
+}
+
+function writeAntigravityPlugin(pluginDir: string, notifyHookPath: string): void {
+  fs.mkdirSync(pluginDir, { recursive: true });
+  writeFileIfChanged(
+    path.join(pluginDir, "plugin.json"),
+    `${JSON.stringify(
+      {
+        name: "hscode-terminal",
+        version: "1.0.0",
+      },
+      null,
+      2,
+    )}\n`,
+    0o644,
+  );
+  const hook = { type: "command", command: notifyHookPath, timeout: 5 };
+  writeFileIfChanged(
+    path.join(pluginDir, "hooks.json"),
+    `${JSON.stringify(
+      {
+        "hscode-terminal": {
+          SessionStart: [hook],
+          PreInvocation: [hook],
+          PostToolUse: [{ matcher: "*", hooks: [hook] }],
+          PostInvocation: [hook],
+          Stop: [hook],
+        },
+      },
+      null,
+      2,
+    )}\n`,
+    0o644,
+  );
+}
+
+function buildAntigravityWrapperScript(input: { pluginDir: string; targetPath: string }): string {
+  return [
+    '_t3code_gemini_config="${GEMINI_CONFIG_DIR:-${HOME:+$HOME/.gemini/config}}"',
+    'if [ -n "$_t3code_gemini_config" ]; then',
+    '  mkdir -p "$_t3code_gemini_config/plugins"',
+    `  ln -sfn ${shellQuote(input.pluginDir)} "$_t3code_gemini_config/plugins/hscode-terminal"`,
     "fi",
     `exec ${shellQuote(input.targetPath)} "$@"`,
   ].join("\n");
@@ -585,20 +660,30 @@ function buildCodexWrapperScript(input: { notifyHookPath: string; targetPath: st
 }
 
 function buildWrapperScript(input: {
+  antigravityPluginDir: string;
   claudeSettingsPath: string;
   cliKind: TerminalCliKind;
   grokPluginDir: string;
   notifyHookPath: string;
   targetPath: string;
 }): string {
-  const { claudeSettingsPath, cliKind, grokPluginDir, notifyHookPath, targetPath } = input;
+  const {
+    antigravityPluginDir,
+    claudeSettingsPath,
+    cliKind,
+    grokPluginDir,
+    notifyHookPath,
+    targetPath,
+  } = input;
   const commandName = managedTerminalCommandNameForCliKind(cliKind);
   const title = defaultTerminalTitleForCliKind(cliKind);
   const commandBody = isClaudeTerminalCliKind(cliKind)
     ? `exec ${shellQuote(targetPath)} --settings ${shellQuote(claudeSettingsPath)} "$@"`
     : cliKind === "codex"
       ? buildCodexWrapperScript({ notifyHookPath, targetPath })
-      : buildGrokWrapperScript({ pluginDir: grokPluginDir, targetPath });
+      : cliKind === "antigravity"
+        ? buildAntigravityWrapperScript({ pluginDir: antigravityPluginDir, targetPath })
+        : buildGrokWrapperScript({ pluginDir: grokPluginDir, targetPath });
   return [
     "#!/bin/sh",
     `# Managed ${commandName} wrapper injected by t3code terminal sessions.`,
@@ -666,6 +751,14 @@ if [ -n "\${T3CODE_MANAGED_BIN_DIR:-}" ] && [ -d "\${T3CODE_MANAGED_BIN_DIR}" ];
       command grok "$@"
     fi
   }
+  unalias agy 2>/dev/null || true
+  agy() {
+    if [ -x "\${T3CODE_MANAGED_BIN_DIR}/agy" ] && [ ! -d "\${T3CODE_MANAGED_BIN_DIR}/agy" ]; then
+      "\${T3CODE_MANAGED_BIN_DIR}/agy" "$@"
+    else
+      command agy "$@"
+    fi
+  }
   typeset -ga precmd_functions 2>/dev/null || true
   _t3code_ensure_managed_bin() {
     case ":$PATH:" in
@@ -723,7 +816,7 @@ export function prepareManagedTerminalWrappers(options: {
 
   const targetPathByCliKind: Partial<Record<TerminalCliKind, string>> = {};
   // Claudex stays a user shell alias so it can expand to the managed Claude wrapper.
-  for (const cliKind of ["codex", "claude", "grok"] as const) {
+  for (const cliKind of ["codex", "claude", "grok", "antigravity"] as const) {
     const commandName = managedTerminalCommandNameForCliKind(cliKind);
     const targetPath = resolveExecutableOnPath(commandName, options.baseEnv);
     if (!targetPath) {
@@ -746,9 +839,11 @@ export function prepareManagedTerminalWrappers(options: {
   const hookScriptPath = path.join(options.rootDir, "notify-hook.sh");
   const claudeSettingsPath = path.join(options.rootDir, "claude-settings.json");
   const grokPluginDir = path.join(options.rootDir, "grok-plugin");
+  const antigravityPluginDir = path.join(options.rootDir, "antigravity-plugin");
   writeFileIfChanged(hookScriptPath, buildNotifyHookScript(), 0o755);
   writeFileIfChanged(claudeSettingsPath, buildClaudeSettingsJson(hookScriptPath), 0o644);
   writeGrokPlugin(grokPluginDir, hookScriptPath);
+  writeAntigravityPlugin(antigravityPluginDir, hookScriptPath);
   for (const [cliKind, targetPath] of Object.entries(targetPathByCliKind) as Array<
     [TerminalCliKind, string]
   >) {
@@ -756,6 +851,7 @@ export function prepareManagedTerminalWrappers(options: {
     writeFileIfChanged(
       wrapperPath,
       buildWrapperScript({
+        antigravityPluginDir,
         claudeSettingsPath,
         cliKind,
         grokPluginDir,

@@ -266,4 +266,30 @@ describe("TerminalEvent", () => {
       }),
     ).toBe(true);
   });
+
+  it("accepts Antigravity activity and cli-session events", () => {
+    expect(
+      decodes(TerminalEvent, {
+        type: "activity",
+        threadId: "thread-1",
+        terminalId: DEFAULT_TERMINAL_ID,
+        createdAt: new Date().toISOString(),
+        hasRunningSubprocess: true,
+        cliKind: "antigravity",
+        agentState: "running",
+      }),
+    ).toBe(true);
+    expect(
+      decodes(TerminalEvent, {
+        type: "cli-session",
+        threadId: "thread-1",
+        terminalId: DEFAULT_TERMINAL_ID,
+        createdAt: new Date().toISOString(),
+        cliKind: "antigravity",
+        sessionId: "ec33ebf9-0cba-4100-8142-c61503f6c587",
+        summary: null,
+        cwd: "/repo",
+      }),
+    ).toBe(true);
+  });
 });

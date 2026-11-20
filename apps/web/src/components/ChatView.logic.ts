@@ -40,6 +40,7 @@ export const TERMINAL_CLI_THREAD_OPTIONS = [
   { cliKind: "claude", label: "Claude Code" },
   { cliKind: "codex", label: "Codex" },
   { cliKind: "grok", label: "Grok" },
+  { cliKind: "antigravity", label: "Antigravity" },
 ] as const satisfies ReadonlyArray<{ cliKind: TerminalCliKind; label: string }>;
 
 export type NewTerminalCliThreadKind = (typeof TERMINAL_CLI_THREAD_OPTIONS)[number]["cliKind"];

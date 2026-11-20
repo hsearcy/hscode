@@ -367,6 +367,38 @@ describe("managed terminal wrappers", () => {
       });
       expect(idleSink).not.toContain("T3CODE_AGENT_EVENT=");
     });
+
+    it("maps Antigravity lifecycle hooks to Start/Stop and forwards conversationId meta", () => {
+      const startSink = runNotifyHook({
+        hookEventName: "PreInvocation",
+        conversationId: "ec33ebf9-0cba-4100-8142-c61503f6c587",
+        cwd: "/home/user/repo",
+      });
+      expect(startSink).toContain(HOOK_OSC("Start"));
+      const metaLine = startSink.split("\n").find((line) => line.includes("T3CODE_CLI_META="));
+      const encoded = /T3CODE_CLI_META=([A-Za-z0-9+/=]+)/.exec(metaLine!)?.[1];
+      const meta = JSON.parse(Buffer.from(encoded!, "base64").toString("utf8"));
+      expect(meta).toMatchObject({
+        cliKind: "antigravity",
+        sessionId: "ec33ebf9-0cba-4100-8142-c61503f6c587",
+        cwd: "/home/user/repo",
+      });
+
+      const sessionStartSink = runNotifyHook({
+        hookEventName: "SessionStart",
+        conversationId: "ec33ebf9-0cba-4100-8142-c61503f6c587",
+        cwd: "/home/user/repo",
+      });
+      expect(sessionStartSink).not.toContain("T3CODE_AGENT_EVENT=");
+      expect(sessionStartSink).toContain("T3CODE_CLI_META=");
+
+      const stopSink = runNotifyHook({
+        hookEventName: "Stop",
+        conversationId: "ec33ebf9-0cba-4100-8142-c61503f6c587",
+        cwd: "/home/user/repo",
+      });
+      expect(stopSink).toContain(HOOK_OSC("Stop"));
+    });
   });
 
   it("emits Start for submitted turns in the current Codex TUI log format", () => {
@@ -501,5 +533,58 @@ describe("managed terminal wrappers", () => {
     expect(fs.lstatSync(path.join(grokHome, "plugins", "hscode-terminal")).isSymbolicLink()).toBe(
       true,
     );
+  });
+
+  it("wraps agy as a managed Antigravity command and emits valid JSON hook responses", () => {
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "hscode-agy-wrapper-"));
+    tempDirs.push(tempDir);
+    const sourceBinDir = path.join(tempDir, "source-bin");
+    const wrapperDir = path.join(tempDir, "wrappers");
+    const geminiConfigDir = path.join(tempDir, "gemini-config");
+    fs.mkdirSync(sourceBinDir);
+    fs.writeFileSync(path.join(sourceBinDir, "agy"), '#!/bin/sh\nprintf "agy-ok %s" "$*"\n', {
+      mode: 0o755,
+    });
+
+    const state = prepareManagedTerminalWrappers({
+      baseEnv: { PATH: sourceBinDir },
+      rootDir: wrapperDir,
+      zshRootDir: path.join(tempDir, "zsh"),
+    });
+
+    expect(state.targetPathByCliKind.antigravity).toBe(path.join(sourceBinDir, "agy"));
+    const wrapper = fs.readFileSync(path.join(wrapperDir, "agy"), "utf8");
+    expect(wrapper).toContain("T3CODE_TERMINAL_CLI_KIND='antigravity'");
+    expect(wrapper).toContain("plugins/hscode-terminal");
+    expect(fs.existsSync(path.join(wrapperDir, "antigravity-plugin", "plugin.json"))).toBe(true);
+    expect(fs.existsSync(path.join(wrapperDir, "antigravity-plugin", "hooks.json"))).toBe(true);
+    execFileSync("sh", ["-n", path.join(wrapperDir, "agy")]);
+    execFileSync("sh", ["-n", state.hookScriptPath!]);
+
+    const output = execFileSync(path.join(wrapperDir, "agy"), ["--conversation", "abc"], {
+      encoding: "utf8",
+      env: { ...process.env, GEMINI_CONFIG_DIR: geminiConfigDir, HOME: tempDir },
+    });
+    expect(output).toContain("agy-ok --conversation abc");
+    expect(
+      fs.lstatSync(path.join(geminiConfigDir, "plugins", "hscode-terminal")).isSymbolicLink(),
+    ).toBe(true);
+
+    // Outside HS Code terminals, Antigravity hooks must still return valid JSON on stdout.
+    const hookStdout = execFileSync("sh", [state.hookScriptPath!], {
+      encoding: "utf8",
+      input: JSON.stringify({
+        hookEventName: "Stop",
+        conversationId: "ec33ebf9-0cba-4100-8142-c61503f6c587",
+        cwd: "/repo",
+      }),
+      env: {
+        ...process.env,
+        T3CODE_TERMINAL_EVENT_SINK: "",
+        T3CODE_TERMINAL_CLI_KIND: "",
+        T3CODE_TERMINAL_TTY: "",
+      },
+    });
+    expect(JSON.parse(hookStdout)).toEqual({});
   });
 });

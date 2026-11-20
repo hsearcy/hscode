@@ -7543,7 +7543,7 @@ export default function ChatView({
                       )}
                     </h2>
                   </div>
-                  <div className="mx-auto mb-3 flex w-full max-w-3xl items-center justify-center gap-2 px-3">
+                  <div className="mx-auto mb-3 flex w-full max-w-3xl flex-wrap items-center justify-center gap-2 px-3">
                     <button
                       type="button"
                       className="flex items-center gap-1.5 rounded-lg border border-border bg-background px-3 py-1.5 text-[13px] font-medium text-foreground/80 transition-colors hover:bg-accent hover:text-foreground"

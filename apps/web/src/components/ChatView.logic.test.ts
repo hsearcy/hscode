@@ -21,15 +21,17 @@ import {
 } from "./ChatView.logic";
 
 describe("terminal CLI thread options", () => {
-  it("offers Claude Code, Codex, and Grok as the new-thread options", () => {
+  it("offers Claude Code, Codex, Grok, and Antigravity as the new-thread options", () => {
     expect(TERMINAL_CLI_THREAD_OPTIONS).toEqual([
       { cliKind: "claude", label: "Claude Code" },
       { cliKind: "codex", label: "Codex" },
       { cliKind: "grok", label: "Grok" },
+      { cliKind: "antigravity", label: "Antigravity" },
     ]);
     expect(terminalCliThreadLabel("claude")).toBe("Claude Code");
     expect(terminalCliThreadLabel("codex")).toBe("Codex");
     expect(terminalCliThreadLabel("grok")).toBe("Grok");
+    expect(terminalCliThreadLabel("antigravity")).toBe("Antigravity");
   });
 });
 

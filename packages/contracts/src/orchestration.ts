@@ -131,7 +131,13 @@ export const DEFAULT_RUNTIME_MODE: RuntimeMode = "full-access";
 export const ProviderInteractionMode = Schema.Literals(["default", "plan", "terminal-cli"]);
 export type ProviderInteractionMode = typeof ProviderInteractionMode.Type;
 export const DEFAULT_PROVIDER_INTERACTION_MODE: ProviderInteractionMode = "default";
-export const TerminalCliKind = Schema.Literals(["claude", "claudex", "codex", "grok"]);
+export const TerminalCliKind = Schema.Literals([
+  "claude",
+  "claudex",
+  "codex",
+  "grok",
+  "antigravity",
+]);
 export type TerminalCliKind = typeof TerminalCliKind.Type;
 export const ProviderRequestKind = Schema.Literals(["command", "file-read", "file-change"]);
 export type ProviderRequestKind = typeof ProviderRequestKind.Type;

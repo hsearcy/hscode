@@ -4,8 +4,8 @@
 // Exports: command parsing plus resolved terminal presentation metadata for web/server consumers.
 
 export const GENERIC_TERMINAL_THREAD_TITLE = "New terminal";
-export type TerminalCliKind = "codex" | "claude" | "claudex" | "grok";
-export type TerminalIconKey = "terminal" | "openai" | "claude" | "grok";
+export type TerminalCliKind = "codex" | "claude" | "claudex" | "grok" | "antigravity";
+export type TerminalIconKey = "terminal" | "openai" | "claude" | "grok" | "antigravity";
 export type TerminalActivityState = "running" | "attention" | "review";
 export type TerminalVisualState = "idle" | TerminalActivityState;
 export type TerminalAgentHookEventType = "Start" | "Stop" | "PermissionRequest";
@@ -20,6 +20,7 @@ export const MANAGED_TERMINAL_COMMAND_NAME_BY_CLI_KIND: Record<TerminalCliKind, 
   claude: "claude",
   claudex: "claudex",
   grok: "grok",
+  antigravity: "agy",
 };
 
 export interface TerminalCommandIdentity {
@@ -51,14 +52,18 @@ const CODEX_COMMAND_NAMES = new Set(["codex", "codex-cli"]);
 const CLAUDE_COMMAND_NAMES = new Set(["claude", "claude-code", "claude_code"]);
 const CLAUDEX_COMMAND_NAMES = new Set(["claudex"]);
 const GROK_COMMAND_NAMES = new Set(["grok"]);
+const ANTIGRAVITY_COMMAND_NAMES = new Set(["agy", "antigravity"]);
 const OUTPUT_CODEX_TEXT_PATTERNS = [/\bopenai codex\b(?:\s*\(|\s+v)/i, /\bcodex cli\b/i];
 const OUTPUT_CLAUDE_TEXT_PATTERNS = [/\bclaude code\b(?:\s+v\d|\s*$)/i];
 const OUTPUT_GROK_TEXT_PATTERNS = [/\bgrok build tui\b/i];
+const OUTPUT_ANTIGRAVITY_TEXT_PATTERNS = [/\bantigravity cli\b/i];
 const TITLE_CODEX_TEXT_PATTERNS = [/\bopenai codex\b/i, /\bcodex cli\b/i];
 const TITLE_CLAUDE_TEXT_PATTERNS = [/\bclaude code\b/i];
 const TITLE_GROK_TEXT_PATTERNS = [/\bgrok build tui\b/i];
+const TITLE_ANTIGRAVITY_TEXT_PATTERNS = [/\bantigravity(?:\s+cli)?\b/i];
 const PROCESS_CODEX_TEXT_PATTERNS = [/@openai\/codex/i];
 const PROCESS_CLAUDE_TEXT_PATTERNS = [/@anthropic-ai\/claude-code/i, /anthropic\/claude-code/i];
+const PROCESS_ANTIGRAVITY_TEXT_PATTERNS = [/antigravity-cli/i];
 const IGNORED_TERMINAL_TITLE_COMMANDS = new Set([
   ".",
   "alias",
@@ -125,6 +130,9 @@ function deriveCliKindFromNormalizedToken(token: string): TerminalCliKind | null
   if (GROK_COMMAND_NAMES.has(normalizedToken)) {
     return "grok";
   }
+  if (ANTIGRAVITY_COMMAND_NAMES.has(normalizedToken)) {
+    return "antigravity";
+  }
   if (
     CLAUDE_COMMAND_NAMES.has(normalizedToken) ||
     normalizedToken === "@anthropic-ai/claude-code"
@@ -165,7 +173,8 @@ function deriveCliKindFromOutputText(text: string | null | undefined): TerminalC
   return (
     textMatchesCliPatterns(normalizedText, OUTPUT_CODEX_TEXT_PATTERNS, "codex") ??
     textMatchesCliPatterns(normalizedText, OUTPUT_CLAUDE_TEXT_PATTERNS, "claude") ??
-    textMatchesCliPatterns(normalizedText, OUTPUT_GROK_TEXT_PATTERNS, "grok")
+    textMatchesCliPatterns(normalizedText, OUTPUT_GROK_TEXT_PATTERNS, "grok") ??
+    textMatchesCliPatterns(normalizedText, OUTPUT_ANTIGRAVITY_TEXT_PATTERNS, "antigravity")
   );
 }
 
@@ -176,7 +185,8 @@ function deriveCliKindFromProcessText(text: string | null | undefined): Terminal
   }
   return (
     textMatchesCliPatterns(normalizedText, PROCESS_CODEX_TEXT_PATTERNS, "codex") ??
-    textMatchesCliPatterns(normalizedText, PROCESS_CLAUDE_TEXT_PATTERNS, "claude")
+    textMatchesCliPatterns(normalizedText, PROCESS_CLAUDE_TEXT_PATTERNS, "claude") ??
+    textMatchesCliPatterns(normalizedText, PROCESS_ANTIGRAVITY_TEXT_PATTERNS, "antigravity")
   );
 }
 
@@ -289,6 +299,7 @@ export function terminalIconKeyForCliKind(
   if (cliKind === "codex") return "openai";
   if (isClaudeTerminalCliKind(cliKind)) return "claude";
   if (cliKind === "grok") return "grok";
+  if (cliKind === "antigravity") return "antigravity";
   return "terminal";
 }
 
@@ -310,6 +321,7 @@ export function usesSessionIdLaunch(cliKind: TerminalCliKind): boolean {
 export function managedLaunchCommandNameForCliKind(cliKind: TerminalCliKind): string {
   if (cliKind === "claudex") return "claudex";
   if (cliKind === "grok") return "grok";
+  if (cliKind === "antigravity") return "agy";
   if (cliKind === "claude") return "claude";
   return "codex";
 }
@@ -331,6 +343,8 @@ export function defaultTerminalTitleForCliKind(cliKind: TerminalCliKind): string
       return "Claudex";
     case "grok":
       return "Grok";
+    case "antigravity":
+      return "Antigravity";
   }
 }
 
@@ -343,7 +357,8 @@ export function terminalCliKindFromValue(value: string | null | undefined): Term
   return normalizedValue === "codex" ||
     normalizedValue === "claude" ||
     normalizedValue === "claudex" ||
-    normalizedValue === "grok"
+    normalizedValue === "grok" ||
+    normalizedValue === "antigravity"
     ? normalizedValue
     : null;
 }
@@ -382,10 +397,14 @@ function inferCliKindFromTitle(title: string | null | undefined): TerminalCliKin
   if (/^grok(?: \d+)?$/.test(normalizedTitle)) {
     return "grok";
   }
+  if (/^(?:antigravity|agy)(?: cli)?(?: \d+)?$/.test(normalizedTitle)) {
+    return "antigravity";
+  }
   return (
     textMatchesCliPatterns(normalizedTitle, TITLE_CODEX_TEXT_PATTERNS, "codex") ??
     textMatchesCliPatterns(normalizedTitle, TITLE_CLAUDE_TEXT_PATTERNS, "claude") ??
-    textMatchesCliPatterns(normalizedTitle, TITLE_GROK_TEXT_PATTERNS, "grok")
+    textMatchesCliPatterns(normalizedTitle, TITLE_GROK_TEXT_PATTERNS, "grok") ??
+    textMatchesCliPatterns(normalizedTitle, TITLE_ANTIGRAVITY_TEXT_PATTERNS, "antigravity")
   );
 }
 

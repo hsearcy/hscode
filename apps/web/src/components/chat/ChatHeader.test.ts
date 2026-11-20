@@ -18,6 +18,7 @@ describe("resolveChatHeaderThreadIconKind", () => {
 
   it("uses CLI branding when a terminal CLI kind is present", () => {
     expect(resolveChatHeaderThreadIconKind("chat", "grok")).toBe("cli");
+    expect(resolveChatHeaderThreadIconKind("chat", "antigravity")).toBe("cli");
     expect(resolveChatHeaderThreadIconKind("terminal", "codex")).toBe("cli");
   });
 });

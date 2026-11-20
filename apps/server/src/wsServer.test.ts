@@ -2940,6 +2940,88 @@ describe("WebSocket Server", () => {
     ]);
   });
 
+  it("launches Antigravity with agy and resumes with --conversation after capturing a conversation id", async () => {
+    const terminalManager = new MockTerminalManager();
+    server = await createTestServer({ cwd: "/test", terminalManager });
+    const addr = server.address();
+    const port = typeof addr === "object" && addr !== null ? addr.port : 0;
+
+    const [ws] = await connectAndAwaitWelcome(port);
+    connections.push(ws);
+
+    const workspaceRoot = makeTempDir("t3code-ws-antigravity-");
+    const createdAt = new Date().toISOString();
+    await sendRequest(ws, ORCHESTRATION_WS_METHODS.dispatchCommand, {
+      type: "project.create",
+      commandId: "cmd-antigravity-project-create",
+      projectId: "project-antigravity",
+      title: "Antigravity Project",
+      workspaceRoot,
+      defaultModelSelection: { provider: "codex", model: "gpt-5-codex" },
+      createdAt,
+    });
+    await sendRequest(ws, ORCHESTRATION_WS_METHODS.dispatchCommand, {
+      type: "thread.create",
+      commandId: "cmd-antigravity-thread-create",
+      threadId: "thread-antigravity",
+      projectId: "project-antigravity",
+      title: "Antigravity — Project",
+      modelSelection: { provider: "codex", model: "gpt-5-codex" },
+      runtimeMode: "full-access",
+      interactionMode: "terminal-cli",
+      branch: null,
+      worktreePath: null,
+      cliKind: "antigravity",
+      createdAt,
+    });
+
+    const openInput = {
+      threadId: "thread-antigravity",
+      cwd: workspaceRoot,
+      cols: 100,
+      rows: 24,
+    };
+    await sendRequest(ws, WS_METHODS.terminalOpen, openInput);
+    // Reopening before a conversation id is captured starts a fresh agy session.
+    await sendRequest(ws, WS_METHODS.terminalClose, {
+      threadId: "thread-antigravity",
+      deleteHistory: true,
+    });
+    await sendRequest(ws, WS_METHODS.terminalOpen, openInput);
+
+    terminalManager.emitEvent({
+      type: "cli-session",
+      threadId: "thread-antigravity",
+      terminalId: DEFAULT_TERMINAL_ID,
+      createdAt: new Date().toISOString(),
+      cliKind: "antigravity",
+      sessionId: "ec33ebf9-0cba-4100-8142-c61503f6c587",
+      summary: null,
+      cwd: workspaceRoot,
+    });
+    await waitForPush(
+      ws,
+      ORCHESTRATION_WS_CHANNELS.domainEvent,
+      (push) =>
+        (push.data as { type?: string; payload?: { cliSessionId?: string } }).type ===
+          "thread.meta-updated" &&
+        (push.data as { payload?: { cliSessionId?: string } }).payload?.cliSessionId ===
+          "ec33ebf9-0cba-4100-8142-c61503f6c587",
+    );
+
+    await sendRequest(ws, WS_METHODS.terminalClose, {
+      threadId: "thread-antigravity",
+      deleteHistory: true,
+    });
+    await sendRequest(ws, WS_METHODS.terminalOpen, openInput);
+
+    expect(terminalManager.writeInputs.map((input) => input.data)).toEqual([
+      "agy\r",
+      "agy\r",
+      "agy --conversation ec33ebf9-0cba-4100-8142-c61503f6c587\r",
+    ]);
+  });
+
   it("recovers a renamed Codex session before resume and follows names while idle", async () => {
     const codexHome = makeTempDir("t3code-ws-codex-index-");
     vi.stubEnv("CODEX_HOME", codexHome);
