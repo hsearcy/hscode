@@ -87,6 +87,10 @@
     "./codexSessionMetadata": {
       "types": "./src/codexSessionMetadata.ts",
       "import": "./src/codexSessionMetadata.ts"
+    },
+    "./antigravitySessionMetadata": {
+      "types": "./src/antigravitySessionMetadata.ts",
+      "import": "./src/antigravitySessionMetadata.ts"
     }
   },
   "scripts": {

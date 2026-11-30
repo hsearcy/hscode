@@ -3022,6 +3022,98 @@ describe("WebSocket Server", () => {
     ]);
   });
 
+  it("auto-renames Antigravity threads from annotation files and respects manual titles", async () => {
+    const antigravityHome = makeTempDir("t3code-ws-antigravity-home-");
+    vi.stubEnv("ANTIGRAVITY_CLI_HOME", antigravityHome);
+    const annotationsDir = path.join(antigravityHome, "annotations");
+    fs.mkdirSync(annotationsDir, { recursive: true });
+    const sessionId = "ec33ebf9-0cba-4100-8142-c61503f6c587";
+    const writeAnnotationTitle = (title: string) =>
+      fs.writeFileSync(path.join(annotationsDir, `${sessionId}.pbtxt`), `title:${JSON.stringify(title)}`);
+
+    const terminalManager = new MockTerminalManager();
+    server = await createTestServer({ cwd: "/test", terminalManager });
+    const addr = server.address();
+    const [ws] = await connectAndAwaitWelcome(typeof addr === "object" && addr ? addr.port : 0);
+    connections.push(ws);
+
+    const workspaceRoot = makeTempDir("t3code-ws-antigravity-rename-");
+    const createdAt = new Date().toISOString();
+    await sendRequest(ws, ORCHESTRATION_WS_METHODS.dispatchCommand, {
+      type: "project.create",
+      commandId: "cmd-agy-rename-project",
+      projectId: "project-agy-rename",
+      title: "Antigravity Rename Project",
+      workspaceRoot,
+      defaultModelSelection: { provider: "codex", model: "gpt-5-codex" },
+      createdAt,
+    });
+    await sendRequest(ws, ORCHESTRATION_WS_METHODS.dispatchCommand, {
+      type: "thread.create",
+      commandId: "cmd-agy-rename-thread",
+      threadId: "thread-agy-rename",
+      projectId: "project-agy-rename",
+      title: "Antigravity — Antigravity Rename Project",
+      modelSelection: { provider: "codex", model: "gpt-5-codex" },
+      runtimeMode: "full-access",
+      interactionMode: "terminal-cli",
+      branch: null,
+      worktreePath: null,
+      cliKind: "antigravity",
+      createdAt,
+    });
+
+    const getThread = async () => {
+      const snapshot = await sendRequest(ws, ORCHESTRATION_WS_METHODS.getSnapshot);
+      return (
+        snapshot.result as {
+          threads: Array<{ id: string; title: string; cliSessionId?: string }>;
+        }
+      ).threads.find((thread) => thread.id === "thread-agy-rename");
+    };
+
+    terminalManager.emitEvent({
+      type: "cli-session",
+      threadId: "thread-agy-rename",
+      terminalId: DEFAULT_TERMINAL_ID,
+      createdAt,
+      cliKind: "antigravity",
+      sessionId,
+      summary: null,
+      cwd: workspaceRoot,
+    });
+    await vi.waitFor(async () => expect((await getThread())?.cliSessionId).toBe(sessionId), {
+      timeout: 3000,
+    });
+
+    // Antigravity writes its auto-generated title asynchronously after session start.
+    writeAnnotationTitle("Speed Up CI Test Time");
+    await vi.waitFor(
+      async () => expect((await getThread())?.title).toBe("Speed Up CI Test Time"),
+      { timeout: 5000 },
+    );
+
+    // Subsequent Antigravity renames follow while the CLI owns the title.
+    writeAnnotationTitle("Speed Up CI Suite");
+    await vi.waitFor(async () => expect((await getThread())?.title).toBe("Speed Up CI Suite"), {
+      timeout: 5000,
+    });
+
+    // A manual rename in HS Code takes ownership and is not overwritten.
+    await sendRequest(ws, ORCHESTRATION_WS_METHODS.dispatchCommand, {
+      type: "thread.meta.update",
+      commandId: "cmd-agy-manual-rename",
+      threadId: "thread-agy-rename",
+      title: "Pinned User Title",
+    });
+    writeAnnotationTitle("Ignored Auto Title");
+    await new Promise((resolve) => setTimeout(resolve, 2200));
+    expect(await getThread()).toMatchObject({
+      title: "Pinned User Title",
+      cliSessionId: sessionId,
+    });
+  });
+
   it("recovers a renamed Codex session before resume and follows names while idle", async () => {
     const codexHome = makeTempDir("t3code-ws-codex-index-");
     vi.stubEnv("CODEX_HOME", codexHome);

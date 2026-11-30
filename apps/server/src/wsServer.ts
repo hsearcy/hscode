@@ -67,6 +67,10 @@ import { WebSocketServer, type WebSocket } from "ws";
 
 import { createLogger } from "./logger";
 import { CommandViewReader } from "./commandView";
+import {
+  AntigravitySessionMetadataReader,
+  resolveAntigravityCliHome,
+} from "@t3tools/shared/antigravitySessionMetadata";
 import { CodexSessionMetadataReader } from "@t3tools/shared/codexSessionMetadata";
 import {
   checkpointRefForThreadTurn,
@@ -1498,6 +1502,9 @@ export const createServer = Effect.fn(function* (): Effect.fn.Return<
       : summary;
   const cliManagedTitleByThreadId = new Map<string, { cliKind: TerminalCliKind; title: string }>();
   const codexSessionMetadata = new CodexSessionMetadataReader(resolveCodexHome());
+  const antigravitySessionMetadata = new AntigravitySessionMetadataReader(
+    resolveAntigravityCliHome(),
+  );
   const commandViewReader = new CommandViewReader();
   const isAutoDerivedTerminalTitle = (
     title: string | null | undefined,
@@ -1546,8 +1553,16 @@ export const createServer = Effect.fn(function* (): Effect.fn.Return<
               )),
           )
         : null;
+    const antigravityMetadata =
+      effectiveCliKind === "antigravity"
+        ? yield* Effect.promise(() =>
+            antigravitySessionMetadata.resolve(
+              input.sessionId ?? initialThread.cliSessionId ?? null,
+            ),
+          )
+        : null;
     // File reads can overlap a manual title change. Use the current projection
-    // before deciding whether Codex still owns the title.
+    // before deciding whether the CLI still owns the title.
     const readModel = yield* orchestrationEngine.getReadModel();
     const thread = readModel.threads.find((entry) => entry.id === input.threadId);
     if (!thread) return;
@@ -1557,17 +1572,20 @@ export const createServer = Effect.fn(function* (): Effect.fn.Return<
     const nextSessionId =
       effectiveCliKind === "codex" ? (codexMetadata?.sessionId ?? null) : input.sessionId;
     const sessionIdChanged = nextSessionId !== null && thread.cliSessionId !== nextSessionId;
-    const trimmedSummary = (input.summary ?? codexMetadata?.title)?.trim() ?? "";
+    const trimmedSummary =
+      (input.summary ?? codexMetadata?.title ?? antigravityMetadata?.title)?.trim() ?? "";
     const truncatedSummary = truncateCliSummary(trimmedSummary);
     const lastManagedTitle = cliManagedTitleByThreadId.get(input.threadId);
     const providerOwnsCurrentTitle =
       lastManagedTitle?.cliKind === effectiveCliKind && lastManagedTitle.title === thread.title;
+    const previousProviderTitles =
+      codexMetadata?.previousTitles ?? antigravityMetadata?.previousTitles;
     const shouldUpdateTitle =
       truncatedSummary.length > 0 &&
       truncatedSummary !== thread.title &&
       (providerOwnsCurrentTitle ||
-        (codexMetadata &&
-          [...codexMetadata.previousTitles].some(
+        (previousProviderTitles !== undefined &&
+          [...previousProviderTitles].some(
             (title) => truncateCliSummary(title) === thread.title,
           )) ||
         isLegacyTruncatedCliTitle(thread.title, truncatedSummary) ||
@@ -1899,25 +1917,31 @@ export const createServer = Effect.fn(function* (): Effect.fn.Return<
     }
   });
   yield* Effect.addFinalizer(() => Effect.sync(() => unsubscribeCliSessionEvents()));
-  // Current Codex TUI logs contain event names without title payloads. Read
-  // the local name index even while idle so /rename needs no subsequent turn.
-  // The reader caches unchanged index contents; this loop never overlaps itself.
+  // Current Codex TUI logs and Antigravity hooks do not emit live title
+  // payloads. Poll their local title files even while idle so async auto-titles
+  // and /rename updates appear in the sidebar without waiting for another turn.
+  // Both readers cache unchanged file stats; this loop never overlaps itself.
   yield* Effect.gen(function* () {
     const readModel = yield* orchestrationEngine.getReadModel();
     for (const thread of readModel.threads) {
-      if (
-        thread.cliKind !== "codex" ||
-        (thread.archivedAt ?? null) !== null ||
-        thread.deletedAt !== null
-      ) {
+      if ((thread.archivedAt ?? null) !== null || thread.deletedAt !== null) {
         continue;
       }
-      yield* applyCliSessionMeta({
-        threadId: thread.id,
-        cliKind: "codex",
-        sessionId: null,
-        summary: null,
-      });
+      if (thread.cliKind === "codex") {
+        yield* applyCliSessionMeta({
+          threadId: thread.id,
+          cliKind: "codex",
+          sessionId: null,
+          summary: null,
+        });
+      } else if (thread.cliKind === "antigravity" && thread.cliSessionId) {
+        yield* applyCliSessionMeta({
+          threadId: thread.id,
+          cliKind: "antigravity",
+          sessionId: null,
+          summary: null,
+        });
+      }
     }
   }).pipe(
     Effect.catchCause(() => Effect.void),

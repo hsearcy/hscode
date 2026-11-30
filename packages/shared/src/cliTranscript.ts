@@ -1,6 +1,7 @@
 import { glob, open, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { resolveAntigravityCliHome } from "./antigravitySessionMetadata";
 import type { CodexSessionMetadataReader } from "./codexSessionMetadata";
 
 // Reads what a CLI session saved to its own transcript (Claude/Grok/Antigravity
@@ -308,7 +309,7 @@ export class CliTranscriptLocator {
     if (!kind || !sessionId || !/^[a-zA-Z0-9_-]+$/.test(sessionId)) return null;
     const home =
       kind === "antigravity"
-        ? process.env.ANTIGRAVITY_CLI_HOME || path.join(os.homedir(), ".gemini", "antigravity-cli")
+        ? resolveAntigravityCliHome()
         : kind === "grok"
           ? process.env.GROK_HOME || path.join(os.homedir(), ".grok")
           : process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude");
