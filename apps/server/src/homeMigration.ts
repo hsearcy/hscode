@@ -33,9 +33,7 @@ export interface LegacyHomeMigrationResult {
     | "target-already-initialized"
     | "marker-already-present"
     | "migrated";
-  readonly importedArtifacts: ReadonlyArray<
-    "database" | "keybindings" | "attachments" | "anonymousId"
-  >;
+  readonly importedArtifacts: ReadonlyArray<"database" | "keybindings" | "attachments">;
 }
 
 interface LegacyHomeMigrationInput {
@@ -56,7 +54,7 @@ interface MigrationMarker {
   readonly notes: ReadonlyArray<string>;
 }
 
-const IMPORTABLE_ARTIFACTS = ["database", "keybindings", "attachments", "anonymousId"] as const;
+const IMPORTABLE_ARTIFACTS = ["database", "keybindings", "attachments"] as const;
 
 interface SnapshotSqliteDatabase {
   readonly exec: (sql: string) => unknown;
@@ -257,7 +255,6 @@ export const migrateLegacyHomeIfNeeded = Effect.fn(function* (input: LegacyHomeM
     database: yield* fs.exists(sourcePaths.dbPath),
     keybindings: yield* fs.exists(sourcePaths.keybindingsConfigPath),
     attachments: yield* directoryHasEntries(sourcePaths.attachmentsDir),
-    anonymousId: yield* fs.exists(sourcePaths.anonymousIdPath),
   } satisfies Record<(typeof IMPORTABLE_ARTIFACTS)[number], boolean>;
 
   const importedArtifacts = IMPORTABLE_ARTIFACTS.filter((artifact) => sourceArtifacts[artifact]);
@@ -273,7 +270,6 @@ export const migrateLegacyHomeIfNeeded = Effect.fn(function* (input: LegacyHomeM
     database: yield* fs.exists(targetPaths.dbPath),
     keybindings: yield* fs.exists(targetPaths.keybindingsConfigPath),
     attachments: yield* directoryHasEntries(targetPaths.attachmentsDir),
-    anonymousId: yield* fs.exists(targetPaths.anonymousIdPath),
   } satisfies Record<(typeof IMPORTABLE_ARTIFACTS)[number], boolean>;
 
   const targetAlreadyInitialized = IMPORTABLE_ARTIFACTS.some(
@@ -328,9 +324,6 @@ export const migrateLegacyHomeIfNeeded = Effect.fn(function* (input: LegacyHomeM
     if (pendingArtifacts.has("attachments")) {
       yield* fs.copy(sourcePaths.attachmentsDir, stagingPaths.attachmentsDir);
     }
-    if (pendingArtifacts.has("anonymousId")) {
-      yield* stageFileCopy(sourcePaths.anonymousIdPath, stagingPaths.anonymousIdPath);
-    }
 
     // Merge imported state into the new home without touching any target logs already created.
     yield* fs.makeDirectory(targetPaths.stateDir, { recursive: true });
@@ -345,9 +338,6 @@ export const migrateLegacyHomeIfNeeded = Effect.fn(function* (input: LegacyHomeM
     }
     if (pendingArtifacts.has("attachments")) {
       yield* moveStagedArtifact(stagingPaths.attachmentsDir, targetPaths.attachmentsDir);
-    }
-    if (pendingArtifacts.has("anonymousId")) {
-      yield* moveStagedArtifact(stagingPaths.anonymousIdPath, targetPaths.anonymousIdPath);
     }
 
     yield* writeMigrationMarker(markerPath, {

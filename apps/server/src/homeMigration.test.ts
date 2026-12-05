@@ -72,7 +72,6 @@ it.layer(NodeServices.layer)("homeMigration", (it) => {
         legacyPaths.keybindingsConfigPath,
         '[{"key":"mod+j","command":"terminal.toggle"}]\n',
       );
-      fs.writeFileSync(legacyPaths.anonymousIdPath, "legacy-anon-id");
       fs.writeFileSync(path.join(legacyPaths.attachmentsDir, "readme.txt"), "legacy attachment");
       createProjectDb(legacyPaths.dbPath, "Legacy project");
 
@@ -85,14 +84,13 @@ it.layer(NodeServices.layer)("homeMigration", (it) => {
       assert.deepStrictEqual(result, {
         status: "migrated",
         reason: "migrated",
-        importedArtifacts: ["database", "keybindings", "attachments", "anonymousId"],
+        importedArtifacts: ["database", "keybindings", "attachments"],
       });
       assert.equal(readProjectTitle(targetPaths.dbPath), "Legacy project");
       assert.equal(
         fs.readFileSync(targetPaths.keybindingsConfigPath, "utf8").trim(),
         '[{"key":"mod+j","command":"terminal.toggle"}]',
       );
-      assert.equal(fs.readFileSync(targetPaths.anonymousIdPath, "utf8"), "legacy-anon-id");
       assert.equal(
         fs.readFileSync(path.join(targetPaths.attachmentsDir, "readme.txt"), "utf8"),
         "legacy attachment",
@@ -118,7 +116,6 @@ it.layer(NodeServices.layer)("homeMigration", (it) => {
       const targetPaths = yield* deriveServerPaths(targetBaseDir, undefined);
 
       fs.mkdirSync(legacyPaths.attachmentsDir, { recursive: true });
-      fs.writeFileSync(legacyPaths.anonymousIdPath, "legacy-anon-id");
       createProjectDb(legacyPaths.dbPath, "Legacy project");
 
       fs.mkdirSync(targetPaths.logsDir, { recursive: true });
@@ -188,7 +185,6 @@ it.layer(NodeServices.layer)("homeMigration", (it) => {
         legacyPaths.keybindingsConfigPath,
         '[{"key":"mod+j","command":"terminal.toggle"}]\n',
       );
-      fs.writeFileSync(legacyPaths.anonymousIdPath, "legacy-anon-id");
       createProjectDb(legacyPaths.dbPath, "Legacy project");
 
       // Simulate a previous run that already moved the DB before failing on later artifacts.
@@ -204,7 +200,7 @@ it.layer(NodeServices.layer)("homeMigration", (it) => {
             targetBaseDir,
             sourceStateDir: legacyPaths.stateDir,
             targetStateDir: targetPaths.stateDir,
-            importedArtifacts: ["database", "keybindings", "anonymousId"],
+            importedArtifacts: ["database", "keybindings"],
             startedAt: new Date().toISOString(),
             migratedAt: new Date().toISOString(),
             notes: ["resume me"],
@@ -223,14 +219,13 @@ it.layer(NodeServices.layer)("homeMigration", (it) => {
       assert.deepStrictEqual(result, {
         status: "migrated",
         reason: "migrated",
-        importedArtifacts: ["database", "keybindings", "anonymousId"],
+        importedArtifacts: ["database", "keybindings"],
       });
       assert.equal(readProjectTitle(targetPaths.dbPath), "Legacy project");
       assert.equal(
         fs.readFileSync(targetPaths.keybindingsConfigPath, "utf8").trim(),
         '[{"key":"mod+j","command":"terminal.toggle"}]',
       );
-      assert.equal(fs.readFileSync(targetPaths.anonymousIdPath, "utf8"), "legacy-anon-id");
       assert.equal(readMarker(markerPath).status, "completed");
     }),
   );

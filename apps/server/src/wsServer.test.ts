@@ -60,7 +60,6 @@ import type { GitCoreShape } from "./git/Services/GitCore.ts";
 import { GitCore } from "./git/Services/GitCore.ts";
 import { GitCommandError, GitManagerError } from "./git/Errors.ts";
 import { MigrationError } from "@effect/sql-sqlite-bun/SqliteMigrator";
-import { AnalyticsService } from "./telemetry/Services/AnalyticsService.ts";
 
 vi.mock("@anthropic-ai/claude-agent-sdk", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@anthropic-ai/claude-agent-sdk")>();
@@ -589,7 +588,6 @@ describe("WebSocket Server", () => {
       Layer.provideMerge(providerHealthLayer),
       Layer.provideMerge(openLayer),
       Layer.provideMerge(serverConfigLayer),
-      Layer.provideMerge(AnalyticsService.layerTest),
       Layer.provideMerge(NodeServices.layer),
     );
     const runtimeServices = await Effect.runPromise(
@@ -3029,7 +3027,10 @@ describe("WebSocket Server", () => {
     fs.mkdirSync(annotationsDir, { recursive: true });
     const sessionId = "ec33ebf9-0cba-4100-8142-c61503f6c587";
     const writeAnnotationTitle = (title: string) =>
-      fs.writeFileSync(path.join(annotationsDir, `${sessionId}.pbtxt`), `title:${JSON.stringify(title)}`);
+      fs.writeFileSync(
+        path.join(annotationsDir, `${sessionId}.pbtxt`),
+        `title:${JSON.stringify(title)}`,
+      );
 
     const terminalManager = new MockTerminalManager();
     server = await createTestServer({ cwd: "/test", terminalManager });
@@ -3088,10 +3089,9 @@ describe("WebSocket Server", () => {
 
     // Antigravity writes its auto-generated title asynchronously after session start.
     writeAnnotationTitle("Speed Up CI Test Time");
-    await vi.waitFor(
-      async () => expect((await getThread())?.title).toBe("Speed Up CI Test Time"),
-      { timeout: 5000 },
-    );
+    await vi.waitFor(async () => expect((await getThread())?.title).toBe("Speed Up CI Test Time"), {
+      timeout: 5000,
+    });
 
     // Subsequent Antigravity renames follow while the CLI owns the title.
     writeAnnotationTitle("Speed Up CI Suite");

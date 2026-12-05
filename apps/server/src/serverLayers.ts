@@ -42,7 +42,6 @@ import { OpenCodeTextGenerationServiceLive } from "./git/Layers/OpenCodeTextGene
 import { ProviderTextGenerationLive } from "./git/Layers/ProviderTextGeneration";
 import { OpenCodeRuntimeLive } from "./provider/opencodeRuntime";
 import { PtyAdapter } from "./terminal/Services/PTY";
-import { AnalyticsService } from "./telemetry/Services/AnalyticsService";
 
 type RuntimePtyAdapterLoader = {
   layer: Layer.Layer<PtyAdapter, never, FileSystem.FileSystem | Path.Path>;
@@ -64,7 +63,7 @@ const makeRuntimePtyAdapterLayer = () =>
 export function makeServerProviderLayer(): Layer.Layer<
   ProviderService | ProviderDiscoveryService | ProviderAdapterRegistry,
   ProviderUnsupportedError,
-  SqlClient.SqlClient | ServerConfig | FileSystem.FileSystem | AnalyticsService
+  SqlClient.SqlClient | ServerConfig | FileSystem.FileSystem
 > {
   return Effect.gen(function* () {
     const { logProviderEvents, providerEventLogPath } = yield* ServerConfig;
