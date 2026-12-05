@@ -11,6 +11,12 @@ import { accessSync, constants, statSync } from "node:fs";
 import { extname, join } from "node:path";
 
 import { EDITORS, type EditorId } from "@t3tools/contracts";
+import {
+  buildWindowsStartProcessCommand,
+  convertWslPathToWindowsPath,
+  expandHomeDirectory,
+  isRunningOnWSL,
+} from "@t3tools/shared/wsl";
 import { ServiceMap, Schema, Effect, Layer } from "effect";
 
 // ==============================
@@ -36,6 +42,17 @@ interface CommandAvailabilityOptions {
   readonly platform?: NodeJS.Platform;
   readonly env?: NodeJS.ProcessEnv;
 }
+
+export interface ResolveEditorLaunchOptions {
+  readonly kernelRelease?: string;
+  readonly homeDir?: string;
+  readonly resolveWslPath?: (targetPath: string) => Promise<string>;
+}
+
+const WSL_POWERSHELL_COMMANDS = [
+  "powershell.exe",
+  "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe",
+] as const;
 
 const TARGET_WITH_POSITION_PATTERN = /^(.*?):(\d+)(?::(\d+))?$/;
 
@@ -210,11 +227,17 @@ export function isCommandAvailable(
 export function resolveAvailableEditors(
   platform: NodeJS.Platform = process.platform,
   env: NodeJS.ProcessEnv = process.env,
+  kernelRelease?: string,
 ): ReadonlyArray<EditorId> {
   const available: EditorId[] = [];
+  const runningOnWsl = isRunningOnWSL(platform, env, kernelRelease);
 
   for (const editor of EDITORS) {
     if (editor.commands === null) {
+      if (runningOnWsl && resolveAvailableCommand(WSL_POWERSHELL_COMMANDS, { platform, env })) {
+        available.push(editor.id);
+        continue;
+      }
       const command = fileManagerCommandForPlatform(platform);
       if (isCommandAvailable(command, { platform, env })) {
         available.push(editor.id);
@@ -260,18 +283,21 @@ export const resolveEditorLaunch = Effect.fnUntraced(function* (
   input: OpenInEditorInput,
   platform: NodeJS.Platform = process.platform,
   env: NodeJS.ProcessEnv = process.env,
+  options: ResolveEditorLaunchOptions = {},
 ): Effect.fn.Return<EditorLaunch, OpenError> {
   const editorDef = EDITORS.find((editor) => editor.id === input.editor);
   if (!editorDef) {
     return yield* new OpenError({ message: `Unknown editor: ${input.editor}` });
   }
 
+  const expandedTarget = expandHomeDirectory(input.cwd, options.homeDir);
+
   if (editorDef.commands) {
     const command =
       resolveAvailableCommand(editorDef.commands, { platform, env }) ?? editorDef.commands[0];
     return {
       command,
-      args: resolveCommandEditorArgs(editorDef, input.cwd),
+      args: resolveCommandEditorArgs(editorDef, expandedTarget),
     };
   }
 
@@ -279,7 +305,30 @@ export const resolveEditorLaunch = Effect.fnUntraced(function* (
     return yield* new OpenError({ message: `Unsupported editor: ${input.editor}` });
   }
 
-  return { command: fileManagerCommandForPlatform(platform), args: [input.cwd] };
+  if (isRunningOnWSL(platform, env, options.kernelRelease)) {
+    const powershellCommand = resolveAvailableCommand(WSL_POWERSHELL_COMMANDS, { platform, env });
+    if (powershellCommand) {
+      const resolveWslPath =
+        options.resolveWslPath ??
+        ((targetPath: string) =>
+          convertWslPathToWindowsPath(targetPath, {
+            env,
+            ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
+          }));
+      const windowsPath = yield* Effect.tryPromise({
+        try: () => resolveWslPath(expandedTarget),
+        catch: (cause) =>
+          new OpenError({ message: "Failed to resolve Windows path for WSL file", cause }),
+      });
+      const windowsLaunch = buildWindowsStartProcessCommand(windowsPath);
+      return {
+        command: powershellCommand,
+        args: windowsLaunch.args,
+      };
+    }
+  }
+
+  return { command: fileManagerCommandForPlatform(platform), args: [expandedTarget] };
 });
 
 export const launchDetached = (launch: EditorLaunch) =>
@@ -295,6 +344,7 @@ export const launchDetached = (launch: EditorLaunch) =>
           detached: true,
           stdio: "ignore",
           shell: process.platform === "win32",
+          windowsHide: true,
         });
       } catch (error) {
         return resume(

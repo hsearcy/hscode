@@ -45,6 +45,9 @@ function parseFileUrlHref(
   try {
     const parsed = new URL(href);
     if (parsed.protocol.toLowerCase() !== "file:") return null;
+    if (parsed.hostname.length > 0 && parsed.hostname.toLowerCase() !== "localhost") {
+      return null;
+    }
 
     const rawPath = parsed.pathname;
     if (rawPath.length === 0) return null;
@@ -59,6 +62,15 @@ function parseFileUrlHref(
   } catch {
     return null;
   }
+}
+
+export function resolveFileUrlLinkTarget(href: string | undefined): string | null {
+  if (!href) return null;
+  const target = parseFileUrlHref(href.trim());
+  if (!target) return null;
+  const decodedPath = target.path.trim();
+  if (decodedPath.length === 0) return null;
+  return appendLineColumnFromHash(decodedPath, safeDecode(target.hash.trim()));
 }
 
 export function rewriteMarkdownFileUriHref(href: string | undefined): string | null {
@@ -78,7 +90,7 @@ function looksLikePosixFilesystemPath(path: string): boolean {
 
 function appendLineColumnFromHash(path: string, hash: string): string {
   if (!hash || POSITION_SUFFIX_PATTERN.test(path)) return path;
-  const match = hash.match(/^#L(\d+)(?:C(\d+))?$/i);
+  const match = hash.match(/^#L(\d+)(?:C(\d+))?(?:-L\d+(?:C\d+)?)?$/i);
   if (!match?.[1]) return path;
   const line = match[1];
   const column = match[2];

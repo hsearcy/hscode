@@ -141,10 +141,69 @@ it.layer(NodeServices.layer)("resolveEditorLaunch", (it) => {
       const launch3 = yield* resolveEditorLaunch(
         { cwd: "/tmp/workspace", editor: "file-manager" },
         "linux",
+        {},
+        { kernelRelease: "6.12.1-arch1-1" },
       );
       assert.deepEqual(launch3, {
         command: "xdg-open",
         args: ["/tmp/workspace"],
+      });
+    }),
+  );
+
+  it.effect("uses Windows Start-Process for file-manager on WSL", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-wsl-open-" });
+      const powershellPath = path.join(dir, "powershell.exe");
+      yield* fs.writeFileString(powershellPath, "#!/bin/sh\nexit 0\n");
+      yield* fs.chmod(powershellPath, 0o755);
+
+      const env = {
+        PATH: dir,
+        WSL_DISTRO_NAME: "Ubuntu",
+      } satisfies NodeJS.ProcessEnv;
+
+      const launch = yield* resolveEditorLaunch(
+        { cwd: "~/scratch/perf_week_hype.png", editor: "file-manager" },
+        "linux",
+        env,
+        {
+          kernelRelease: "6.6.0-microsoft-standard-WSL2",
+          homeDir: "/home/alice",
+          resolveWslPath: async (targetPath) => {
+            assert.equal(targetPath, "/home/alice/scratch/perf_week_hype.png");
+            return "\\\\wsl.localhost\\Ubuntu\\home\\alice\\scratch\\perf_week_hype.png";
+          },
+        },
+      );
+
+      assert.equal(launch.command, "powershell.exe");
+      assert.deepEqual(launch.args.slice(0, -1), [
+        "-NoProfile",
+        "-NonInteractive",
+        "-EncodedCommand",
+      ]);
+      const script = Buffer.from(launch.args.at(-1)!, "base64").toString("utf16le");
+      assert.equal(
+        script,
+        "Start-Process -FilePath '\\\\wsl.localhost\\Ubuntu\\home\\alice\\scratch\\perf_week_hype.png' -ErrorAction Stop",
+      );
+    }),
+  );
+
+  it.effect("expands leading ~/ paths for editor launches", () =>
+    Effect.gen(function* () {
+      const launch = yield* resolveEditorLaunch(
+        { cwd: "~/.config/app.ts:12", editor: "cursor" },
+        "linux",
+        {},
+        { kernelRelease: "6.12.1-arch1-1", homeDir: "/home/alice" },
+      );
+      assert.deepEqual(launch, {
+        command: "cursor",
+        args: ["--goto", "/home/alice/.config/app.ts:12"],
       });
     }),
   );
@@ -256,6 +315,24 @@ it.layer(NodeServices.layer)("resolveAvailableEditors", (it) => {
         PATHEXT: ".COM;.EXE;.BAT;.CMD",
       });
       assert.deepEqual(editors, ["cursor", "vscode-insiders", "zed", "file-manager"]);
+    }),
+  );
+
+  it.effect("detects file-manager via powershell.exe on WSL even without xdg-open", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-wsl-editors-" });
+      const powershellPath = path.join(dir, "powershell.exe");
+      yield* fs.writeFileString(powershellPath, "#!/bin/sh\nexit 0\n");
+      yield* fs.chmod(powershellPath, 0o755);
+
+      const editors = resolveAvailableEditors(
+        "linux",
+        { PATH: dir, WSL_DISTRO_NAME: "Ubuntu" },
+        "6.6.0-microsoft-standard-WSL2",
+      );
+      assert.deepEqual(editors, ["file-manager"]);
     }),
   );
 });

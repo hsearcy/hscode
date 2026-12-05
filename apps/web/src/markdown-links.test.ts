@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 
-import { resolveMarkdownFileLinkTarget, rewriteMarkdownFileUriHref } from "./markdown-links";
+import {
+  resolveFileUrlLinkTarget,
+  resolveMarkdownFileLinkTarget,
+  rewriteMarkdownFileUriHref,
+} from "./markdown-links";
 
 describe("rewriteMarkdownFileUriHref", () => {
   it("rewrites file uri hrefs into direct path hrefs", () => {
@@ -59,5 +63,18 @@ describe("resolveMarkdownFileLinkTarget", () => {
 
   it("does not treat app routes as file links", () => {
     expect(resolveMarkdownFileLinkTarget("/chat/settings")).toBeNull();
+  });
+
+  it("maps #L line ranges to the starting line", () => {
+    expect(resolveMarkdownFileLinkTarget("file:///Users/julius/project/src/main.ts#L10-L20")).toBe(
+      "/Users/julius/project/src/main.ts:10",
+    );
+  });
+
+  it("accepts localhost file URLs and rejects remote file hosts", () => {
+    expect(resolveFileUrlLinkTarget("file://localhost/home/alice/shot.png")).toBe(
+      "/home/alice/shot.png",
+    );
+    expect(resolveFileUrlLinkTarget("file://evil.example/share/bad.exe")).toBeNull();
   });
 });

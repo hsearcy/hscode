@@ -63,7 +63,12 @@ import {
 } from "./githubUpdateFeed";
 import { isArm64HostRunningIntelBuild, resolveDesktopRuntimeInfo } from "./runtimeArch";
 import { DesktopBrowserManager } from "./browserManager";
-import { isRunningOnWSL as detectWSL, openExternal } from "./openExternal";
+import {
+  isRunningOnWSL as detectWSL,
+  openExternal,
+  openPath,
+  showItemInFolder,
+} from "./openExternal";
 import { BROWSER_IPC_CHANNELS, registerBrowserIpcHandlers, sendBrowserState } from "./browserIpc";
 import {
   BrowserUsePipeServer,
@@ -1728,14 +1733,11 @@ function registerIpcHandlers(): void {
     }
 
     if (stats.isDirectory()) {
-      const errorMessage = await shell.openPath(resolvedPath);
-      if (errorMessage.trim().length > 0) {
-        throw new Error(errorMessage);
-      }
+      await openPath(resolvedPath);
       return;
     }
 
-    shell.showItemInFolder(resolvedPath);
+    await showItemInFolder(resolvedPath);
   });
 
   ipcMain.removeHandler(UPDATE_GET_STATE_CHANNEL);

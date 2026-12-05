@@ -25,7 +25,7 @@ import { defaultUrlTransform } from "react-markdown";
 import rehypeKatex from "rehype-katex";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
-import { openInPreferredEditor } from "../editorPreferences";
+import { openFileLink } from "../editorPreferences";
 import { copyTextToClipboard } from "../hooks/useCopyToClipboard";
 import { resolveDiffThemeName, type DiffThemeName } from "../lib/diffRendering";
 import { fnv1a32 } from "../lib/diffRendering";
@@ -637,7 +637,7 @@ function ChatMarkdown({
               event.stopPropagation();
               const api = readNativeApi();
               if (api) {
-                void openInPreferredEditor(api, targetPath);
+                void openFileLink(api, targetPath);
               } else {
                 console.warn("Native API not found. Unable to open file in editor.");
               }

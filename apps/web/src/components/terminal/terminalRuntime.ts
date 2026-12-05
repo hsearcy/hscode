@@ -21,7 +21,7 @@ import { Terminal } from "@xterm/xterm";
 import { readNativeApi } from "~/nativeApi";
 import { suppressQueryResponses } from "~/lib/suppressQueryResponses";
 
-import { openInPreferredEditor } from "../../editorPreferences";
+import { openFileLink } from "../../editorPreferences";
 import { isTerminalClearShortcut, terminalNavigationShortcutData } from "../../keybindings";
 import {
   collectWrappedTerminalLinkLine,
@@ -613,6 +613,11 @@ export function createRuntimeEntry(config: TerminalRuntimeConfig): TerminalRunti
       await api.shell.openExternal(url);
     },
     (message) => writeSystemMessage(terminal, message),
+    async (targetPath) => {
+      const api = readNativeApi();
+      if (!api) throw new Error("Unable to open path: application is not connected");
+      await openFileLink(api, targetPath);
+    },
   );
   const terminal = new Terminal({
     linkHandler: externalLinkHandler,
@@ -852,7 +857,7 @@ export function createRuntimeEntry(config: TerminalRuntimeConfig): TerminalRunti
               }
 
               const target = resolvePathLinkTarget(match.text, entry.cwd);
-              void openInPreferredEditor(api, target).catch((error) => {
+              void openFileLink(api, target).catch((error) => {
                 writeSystemMessage(
                   terminal,
                   error instanceof Error ? error.message : "Unable to open path",
