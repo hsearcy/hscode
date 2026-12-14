@@ -47,3 +47,97 @@ export function isTerminalInputReportingModeSequence(body: string, finalByte: st
     return INPUT_REPORTING_MODE_SET.has(Number.parseInt(param, 10));
   });
 }
+
+// Automated responses emitted by a terminal emulator (xterm.js) to TUI probes
+// or focus changes — never real user keystrokes.
+const TERMINAL_CONTROL_RESPONSE_TOKEN = [
+  // DECRPM mode report: CSI [?] Ps ; Pm $ y
+  "\\u001b\\[\\??[0-9]+;[0-9]+\\$y",
+  // Cursor Position Report: CSI [?] row ; col R
+  "\\u001b\\[\\??[0-9]+;[0-9]+R",
+  // Primary / Secondary / Tertiary Device Attributes: CSI (?|>|=) params c
+  "\\u001b\\[[?>=][0-9;]*c",
+  // Device Status Report OK / malfunction: CSI 0 n | CSI 3 n
+  "\\u001b\\[[03]n",
+  // Kitty keyboard protocol query response: CSI ? flags u
+  "\\u001b\\[\\?[0-9]*u",
+  // Focus in / focus out report (DEC private mode 1004): CSI I | CSI O
+  "\\u001b\\[[IO]",
+  // OSC color / capability response: OSC Ps ; payload (BEL | ST)
+  "\\u001b\\][0-9]+;[^\\u0007\\u001b]*(?:\\u0007|\\u001b\\\\)",
+  // DCS response (XTVERSION, DECRQSS, etc.): DCS payload (ST | BEL)
+  "\\u001bP[^\\u001b\\u0007]*(?:\\u001b\\\\|\\u0007)",
+].join("|");
+
+const TERMINAL_CONTROL_RESPONSE_ONLY_PATTERN = new RegExp(
+  `^(?:${TERMINAL_CONTROL_RESPONSE_TOKEN})+$`,
+);
+
+/**
+ * True when `data` consists exclusively of automated terminal emulator query
+ * responses or focus reports (never user typing). Used to avoid cancelling an
+ * active resume hold or scrollback trim when xterm replies to CLI startup
+ * probes (e.g. `agy`'s DECRQM / OSC 11 / Kitty queries).
+ */
+export function isTerminalControlResponse(data: string): boolean {
+  if (data.length === 0 || !data.includes("\u001b")) return false;
+  return TERMINAL_CONTROL_RESPONSE_ONLY_PATTERN.test(data);
+}
+
+// Non-printing terminal capability queries emitted by TUIs on startup.
+const TERMINAL_QUERY_SEQUENCE_PATTERN = new RegExp(
+  [
+    // DECRQM mode request: CSI [?] Ps $ p
+    "\\u001b\\[\\??[0-9]+\\$p",
+    // OSC color / capability query: OSC Ps ; ? (BEL | ST)
+    "\\u001b\\][0-9]+;\\?(?:\\u0007|\\u001b\\\\)",
+    // DSR status / cursor position query: CSI [?] 5|6 n
+    "\\u001b\\[\\??[56]n",
+    // Primary / Secondary Device Attributes query: CSI [0] c | CSI > [0] c
+    "\\u001b\\[(?:0?c|>[0-9]*c)",
+    // XTVERSION query: CSI > [0] q
+    "\\u001b\\[>0?q",
+    // Kitty keyboard flags query: CSI ? u
+    "\\u001b\\[\\?u",
+  ].join("|"),
+  "g",
+);
+
+/**
+ * Split pure non-printing terminal capability queries out of a PTY output
+ * chunk. While a resume hold is active, the server forwards `queries`
+ * immediately so xterm.js answers them without stalling the CLI on probe
+ * timeouts, and keeps `remainder` in the hold buffer so the queries are not
+ * re-issued when the hold flushes.
+ */
+export function splitTerminalQuerySequences(data: string): {
+  queries: string;
+  remainder: string;
+} {
+  if (data.length === 0 || !data.includes("\u001b")) {
+    return { queries: "", remainder: data };
+  }
+  const queryParts: string[] = [];
+  const remainderParts: string[] = [];
+  let lastIndex = 0;
+  TERMINAL_QUERY_SEQUENCE_PATTERN.lastIndex = 0;
+  let match = TERMINAL_QUERY_SEQUENCE_PATTERN.exec(data);
+  while (match !== null) {
+    if (match.index > lastIndex) {
+      remainderParts.push(data.slice(lastIndex, match.index));
+    }
+    queryParts.push(match[0]);
+    lastIndex = match.index + match[0].length;
+    match = TERMINAL_QUERY_SEQUENCE_PATTERN.exec(data);
+  }
+  if (queryParts.length === 0) {
+    return { queries: "", remainder: data };
+  }
+  if (lastIndex < data.length) {
+    remainderParts.push(data.slice(lastIndex));
+  }
+  return {
+    queries: queryParts.join(""),
+    remainder: remainderParts.join(""),
+  };
+}

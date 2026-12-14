@@ -15,7 +15,11 @@ import {
   consumeTerminalIdentityInput,
   deriveTerminalOutputIdentity,
 } from "@t3tools/shared/terminalThreads";
-import { TERMINAL_INPUT_REPORTING_RESET_SEQUENCE } from "@t3tools/shared/terminalInputModes";
+import {
+  isTerminalControlResponse,
+  splitTerminalQuerySequences,
+  TERMINAL_INPUT_REPORTING_RESET_SEQUENCE,
+} from "@t3tools/shared/terminalInputModes";
 import { Terminal } from "@xterm/xterm";
 
 import { readNativeApi } from "~/nativeApi";
@@ -64,7 +68,7 @@ const TERMINAL_SCROLLBACK_LINES = 5_000;
  */
 const RESUME_TRIM_SETTLE_MS = 800;
 /** Upper bound on the wake window, so a busy session is never trimmed late. */
-const RESUME_TRIM_MAX_MS = 20_000;
+const RESUME_TRIM_MAX_MS = 30_000;
 
 // Once WebGL fails, skip it for subsequent terminals in this renderer process.
 // Canvas is the next-best fallback; only drop to DOM if both fail (which keeps
@@ -128,6 +132,10 @@ function flushDeferredWrites(entry: TerminalRuntimeEntry): void {
 
   const combined = entry.deferredWrites.join("");
   clearDeferredWrites(entry);
+  if (entry.resumeTrimDeadline > 0) {
+    entry.resumeTrimSawOutput = true;
+    scheduleResumeTrim(entry);
+  }
   scheduleWrite(entry, combined);
 }
 
@@ -669,6 +677,8 @@ export function createRuntimeEntry(config: TerminalRuntimeConfig): TerminalRunti
     slept: false,
     resumeTrimTimer: null,
     resumeTrimDeadline: 0,
+    resumeTrimSawOutput: false,
+    openInFlight: false,
     opened: false,
     disposed: false,
     resizeObserver: null,
@@ -872,7 +882,11 @@ export function createRuntimeEntry(config: TerminalRuntimeConfig): TerminalRunti
 
   entry.terminalDisposables.push(
     terminal.onData((data) => {
+      const isControlResponse = isTerminalControlResponse(data);
       if (entry.slept) {
+        if (isControlResponse) {
+          return;
+        }
         // The server slept this PTY. Wake it instead of writing — the server
         // auto-types the CLI resume command on respawn, so forwarding this
         // keystroke would interleave with the resume command. The keystroke
@@ -882,17 +896,22 @@ export function createRuntimeEntry(config: TerminalRuntimeConfig): TerminalRunti
         openTerminal(entry);
         return;
       }
-      // Typing means the user is working in the restored session: leave their
-      // own output alone.
-      clearResumeTrim(entry);
-      const nextIdentityState = consumeTerminalIdentityInput(entry.titleInputBuffer, data);
-      entry.titleInputBuffer = nextIdentityState.buffer;
-      if (nextIdentityState.identity?.cliKind && entry.terminalCliKind === null) {
-        entry.terminalCliKind = nextIdentityState.identity.cliKind;
-        entry.callbacks.onTerminalMetadataChange(entry.terminalId, {
-          cliKind: nextIdentityState.identity.cliKind,
-          label: nextIdentityState.identity.title,
-        });
+      // Automated terminal replies (DECRPM, OSC 11 color reports, CPR, DA,
+      // focus reports) are not user typing: forward them to the PTY without
+      // closing the resume scrollback-trim window.
+      if (!isControlResponse) {
+        // Typing means the user is working in the restored session: leave their
+        // own output alone.
+        clearResumeTrim(entry);
+        const nextIdentityState = consumeTerminalIdentityInput(entry.titleInputBuffer, data);
+        entry.titleInputBuffer = nextIdentityState.buffer;
+        if (nextIdentityState.identity?.cliKind && entry.terminalCliKind === null) {
+          entry.terminalCliKind = nextIdentityState.identity.cliKind;
+          entry.callbacks.onTerminalMetadataChange(entry.terminalId, {
+            cliKind: nextIdentityState.identity.cliKind,
+            label: nextIdentityState.identity.title,
+          });
+        }
       }
       const api = readNativeApi();
       if (!api) return;
@@ -924,10 +943,23 @@ export function createRuntimeEntry(config: TerminalRuntimeConfig): TerminalRunti
     entry.terminalId,
     (event) => {
       if (event.type === "output") {
+        // Pure terminal capability probes forwarded while the server holds a
+        // resume burst carry no visible text: write them directly so xterm
+        // replies immediately (even if hidden) without arming the settle timer.
+        const isPureQuery =
+          (entry.resumeTrimDeadline > 0 || entry.openInFlight) &&
+          splitTerminalQuerySequences(event.data).remainder.length === 0;
+        if (isPureQuery) {
+          entry.terminal.write(event.data);
+          return;
+        }
         maybePromoteTerminalIdentityFromOutput(entry, event.data);
-        scheduleResumeTrim(entry);
         if (entry.viewState.isVisible) {
           flushDeferredWrites(entry);
+          if (entry.resumeTrimDeadline > 0) {
+            entry.resumeTrimSawOutput = true;
+            scheduleResumeTrim(entry);
+          }
           scheduleWrite(entry, event.data);
         } else {
           deferWrite(entry, event.data);
@@ -955,7 +987,9 @@ export function createRuntimeEntry(config: TerminalRuntimeConfig): TerminalRunti
         entry.outputIdentityBuffer = "";
         clearPendingWrites(entry);
         clearDeferredWrites(entry);
-        replaySnapshotHistory(entry, event.snapshot.history);
+        if (event.type === "restarted" || !entry.openInFlight) {
+          replaySnapshotHistory(entry, event.snapshot.history);
+        }
         return;
       }
 
@@ -1019,37 +1053,48 @@ export function createRuntimeEntry(config: TerminalRuntimeConfig): TerminalRunti
   return entry;
 }
 
-function clearResumeTrim(entry: TerminalRuntimeEntry): void {
+function restoreScrollbackAfterWrite(entry: TerminalRuntimeEntry): void {
+  entry.terminal.write("", () => {
+    if (entry.disposed || entry.resumeTrimDeadline !== 0) return;
+    entry.terminal.options.scrollback = TERMINAL_SCROLLBACK_LINES;
+  });
+}
+
+function clearResumeTrim(
+  entry: TerminalRuntimeEntry,
+  options?: { deferRestore?: boolean },
+): void {
   if (entry.resumeTrimTimer !== null) {
     window.clearTimeout(entry.resumeTrimTimer);
     entry.resumeTrimTimer = null;
   }
+  const wasActive = entry.resumeTrimDeadline !== 0;
   entry.resumeTrimDeadline = 0;
-}
-
-/**
- * Drop everything above the visible screen.
- *
- * xterm trims the buffer whenever the scrollback limit shrinks, so a round
- * trip through 0 discards scrollback and leaves the viewport untouched.
- */
-function trimScrollback(entry: TerminalRuntimeEntry): void {
-  const scrollback = entry.terminal.options.scrollback ?? TERMINAL_SCROLLBACK_LINES;
-  entry.terminal.options.scrollback = 0;
-  entry.terminal.options.scrollback = scrollback;
+  entry.resumeTrimSawOutput = false;
+  if (wasActive && !entry.disposed) {
+    if (options?.deferRestore) {
+      restoreScrollbackAfterWrite(entry);
+    } else {
+      entry.terminal.options.scrollback = TERMINAL_SCROLLBACK_LINES;
+    }
+  }
 }
 
 /**
  * Open a wake window.
  *
  * Resuming a CLI repaints its whole transcript into scrollback — thousands of
- * lines nobody asked to re-read. Once the repaint settles, throw that
- * scrollback away and keep only the restored screen. The window closes on the
- * first quiet period, at the deadline, or on user input.
+ * lines nobody asked to re-read. Hold scrollback at 0 until the resumed
+ * repaint arrives and settles, so xterm drops off-screen replay lines as they
+ * parse instead of building and discarding thousands of rows. The window
+ * closes on the first quiet period after output arrives, at the deadline, or
+ * on user input.
  */
 function beginResumeTrim(entry: TerminalRuntimeEntry): void {
   clearResumeTrim(entry);
+  entry.terminal.options.scrollback = 0;
   entry.resumeTrimDeadline = Date.now() + RESUME_TRIM_MAX_MS;
+  entry.resumeTrimSawOutput = false;
   scheduleResumeTrim(entry);
 }
 
@@ -1061,18 +1106,18 @@ function scheduleResumeTrim(entry: TerminalRuntimeEntry): void {
   }
   const remaining = entry.resumeTrimDeadline - Date.now();
   if (remaining <= 0) {
-    clearResumeTrim(entry);
+    flushPendingWrites(entry);
+    clearResumeTrim(entry, { deferRestore: true });
     return;
   }
-  entry.resumeTrimTimer = window.setTimeout(
-    () => {
-      entry.resumeTrimTimer = null;
-      clearResumeTrim(entry);
-      flushPendingWrites(entry);
-      trimScrollback(entry);
-    },
-    Math.min(RESUME_TRIM_SETTLE_MS, remaining),
-  );
+  const delayMs = entry.resumeTrimSawOutput
+    ? Math.min(RESUME_TRIM_SETTLE_MS, remaining)
+    : remaining;
+  entry.resumeTrimTimer = window.setTimeout(() => {
+    entry.resumeTrimTimer = null;
+    flushPendingWrites(entry);
+    clearResumeTrim(entry, { deferRestore: true });
+  }, delayMs);
 }
 
 /**
@@ -1100,6 +1145,7 @@ function openTerminal(entry: TerminalRuntimeEntry): void {
   entry.fitAddon.fit();
   entry.lastSentResize = null;
   entry.opened = true;
+  entry.openInFlight = true;
 
   void api.terminal
     .open({
@@ -1111,6 +1157,7 @@ function openTerminal(entry: TerminalRuntimeEntry): void {
       ...(entry.runtimeEnv ? { env: entry.runtimeEnv } : {}),
     })
     .then((snapshot) => {
+      entry.openInFlight = false;
       if (entry.disposed) return;
       if (snapshot.resumeCommandSent) {
         // The server auto-typed the CLI resume command and holds the repaint
@@ -1130,6 +1177,7 @@ function openTerminal(entry: TerminalRuntimeEntry): void {
       }
     })
     .catch((error) => {
+      entry.openInFlight = false;
       if (entry.disposed) return;
       entry.opened = false;
       writeSystemMessage(

@@ -18,6 +18,7 @@ import {
 } from "@t3tools/contracts";
 import {
   consumeTerminalIdentityInput,
+  deriveExplicitResumeCliKind,
   deriveTerminalOutputIdentity,
   deriveTerminalProcessIdentity,
   deriveTerminalTitleSignalIdentity,
@@ -40,10 +41,16 @@ import {
   applyManagedTerminalAgentWrapperEnv,
   prepareManagedTerminalAgentWrappers,
 } from "../managedTerminalWrappers";
-import { isTerminalInputReportingModeSequence } from "@t3tools/shared/terminalInputModes";
 import {
+  isTerminalControlResponse,
+  isTerminalInputReportingModeSequence,
+  splitTerminalQuerySequences,
+} from "@t3tools/shared/terminalInputModes";
+import {
+  resumeHoldOptionsForCliKind,
   ShellCandidate,
   TerminalOutputHoldInput,
+  TerminalOutputHoldOptions,
   TerminalError,
   TerminalManager,
   TerminalManagerShape,
@@ -86,10 +93,18 @@ const DEFAULT_OUTPUT_HOLD_SETTLE_MS = 400;
 const DEFAULT_OUTPUT_HOLD_MAX_MS = 15_000;
 /**
  * Ceiling on buffered output while a hold is active. Larger than the normal
- * back-pressure watermark because a full transcript repaint is the expected
- * payload; past this the hold gives up and streams again.
+ * back-pressure watermark because a full transcript repaint (especially with
+ * 24-bit ANSI colors) is the expected payload; past this the hold gives up
+ * and streams again.
  */
-const OUTPUT_HOLD_BUFFER_LIMIT = 8_388_608; // 8 MB
+const OUTPUT_HOLD_BUFFER_LIMIT = 33_554_432; // 32 MB
+/** Output volume that signals a CLI has moved past shell echo into TUI repaint. */
+const OUTPUT_HOLD_REPLAY_THRESHOLD_BYTES = 4_096;
+/**
+ * Output volume large enough to confirm transcript replay has started even if
+ * the expected `cli-session` hook has not fired (e.g. hooks disabled).
+ */
+const OUTPUT_HOLD_CLI_SESSION_BYPASS_BYTES = 16_384;
 const DEFAULT_OPEN_COLS = 120;
 const DEFAULT_OPEN_ROWS = 30;
 const PROVIDER_INPUT_ACTIVITY_GRACE_MS = 8_000;
@@ -686,12 +701,22 @@ function shouldStripCsiSequence(body: string, finalByte: string): boolean {
   if (finalByte === "c" && /^[>0-9;?]*$/.test(body)) {
     return true;
   }
+  // DECRQM queries (`CSI ? 2026 $ p`) and DECRPM reports (`CSI ? 2026 ; 2 $ y`)
+  // belong to live capability negotiation, not persisted history.
+  if ((finalByte === "p" || finalByte === "y") && /^\??[0-9;]*\$$/.test(body)) {
+    return true;
+  }
+  // Kitty keyboard protocol query (`CSI ? u`) and response (`CSI ? 0 u`).
+  if (finalByte === "u" && /^\?[0-9]*$/.test(body)) {
+    return true;
+  }
   return false;
 }
 
 function shouldStripOscSequence(content: string): boolean {
   return (
     /^(10|11|12);(?:\?|rgb:)/.test(content) ||
+    /^[0-9]+;\?$/.test(content) ||
     content.startsWith(T3CODE_TERMINAL_HOOK_OSC_PREFIX) ||
     content.startsWith(T3CODE_TERMINAL_CLI_META_OSC_PREFIX)
   );
@@ -822,25 +847,32 @@ function sanitizeTerminalHistoryChunk(
   hookEvents: TerminalAgentHookEventType[];
   cliMetaSignals: CliSessionMetaSignal[];
 } {
-  const input = `${pendingControlSequence}${data}`;
-  let visibleText = "";
+  const input = pendingControlSequence.length > 0 ? `${pendingControlSequence}${data}` : data;
+  const visibleParts: string[] = [];
   let index = 0;
+  let plainRunStart = 0;
   const titleSignals: string[] = [];
   const hookEvents: TerminalAgentHookEventType[] = [];
   const cliMetaSignals: CliSessionMetaSignal[] = [];
 
+  const flushPlainRun = (end: number) => {
+    if (end > plainRunStart) {
+      visibleParts.push(input.slice(plainRunStart, end));
+    }
+  };
   const append = (value: string) => {
-    visibleText += value;
+    visibleParts.push(value);
   };
 
   while (index < input.length) {
     const codePoint = input.charCodeAt(index);
 
     if (codePoint === 0x1b) {
+      flushPlainRun(index);
       const nextCodePoint = input.charCodeAt(index + 1);
       if (Number.isNaN(nextCodePoint)) {
         return {
-          visibleText,
+          visibleText: visibleParts.join(""),
           pendingControlSequence: input.slice(index),
           titleSignals,
           hookEvents,
@@ -858,13 +890,14 @@ function sanitizeTerminalHistoryChunk(
               append(sequence);
             }
             index = cursor + 1;
+            plainRunStart = index;
             break;
           }
           cursor += 1;
         }
         if (cursor >= input.length) {
           return {
-            visibleText,
+            visibleText: visibleParts.join(""),
             pendingControlSequence: input.slice(index),
             titleSignals,
             hookEvents,
@@ -883,7 +916,7 @@ function sanitizeTerminalHistoryChunk(
         const terminatorIndex = findStringTerminatorIndex(input, index + 2);
         if (terminatorIndex === null) {
           return {
-            visibleText,
+            visibleText: visibleParts.join(""),
             pendingControlSequence: input.slice(index),
             titleSignals,
             hookEvents,
@@ -910,13 +943,14 @@ function sanitizeTerminalHistoryChunk(
           append(sequence);
         }
         index = terminatorIndex;
+        plainRunStart = index;
         continue;
       }
 
       const escapeSequenceEndIndex = findEscapeSequenceEndIndex(input, index + 1);
       if (escapeSequenceEndIndex === null) {
         return {
-          visibleText,
+          visibleText: visibleParts.join(""),
           pendingControlSequence: input.slice(index),
           titleSignals,
           hookEvents,
@@ -925,10 +959,12 @@ function sanitizeTerminalHistoryChunk(
       }
       append(input.slice(index, escapeSequenceEndIndex));
       index = escapeSequenceEndIndex;
+      plainRunStart = index;
       continue;
     }
 
     if (codePoint === 0x9b) {
+      flushPlainRun(index);
       let cursor = index + 1;
       while (cursor < input.length) {
         if (isCsiFinalByte(input.charCodeAt(cursor))) {
@@ -938,13 +974,14 @@ function sanitizeTerminalHistoryChunk(
             append(sequence);
           }
           index = cursor + 1;
+          plainRunStart = index;
           break;
         }
         cursor += 1;
       }
       if (cursor >= input.length) {
         return {
-          visibleText,
+          visibleText: visibleParts.join(""),
           pendingControlSequence: input.slice(index),
           titleSignals,
           hookEvents,
@@ -955,10 +992,11 @@ function sanitizeTerminalHistoryChunk(
     }
 
     if (codePoint === 0x9d || codePoint === 0x90 || codePoint === 0x9e || codePoint === 0x9f) {
+      flushPlainRun(index);
       const terminatorIndex = findStringTerminatorIndex(input, index + 1);
       if (terminatorIndex === null) {
         return {
-          visibleText,
+          visibleText: visibleParts.join(""),
           pendingControlSequence: input.slice(index),
           titleSignals,
           hookEvents,
@@ -985,15 +1023,16 @@ function sanitizeTerminalHistoryChunk(
         append(sequence);
       }
       index = terminatorIndex;
+      plainRunStart = index;
       continue;
     }
 
-    append(input[index] ?? "");
     index += 1;
   }
 
+  flushPlainRun(input.length);
   return {
-    visibleText,
+    visibleText: visibleParts.join(""),
     pendingControlSequence: "",
     titleSignals,
     hookEvents,
@@ -1297,6 +1336,9 @@ export class TerminalManagerRuntime extends EventEmitter<TerminalManagerEvents> 
           pendingOutputLength: 0,
           outputFlushTimer: null,
           outputHoldSettleMs: null,
+          outputHoldStartupSettleMs: null,
+          outputHoldWaitingForCliSession: false,
+          outputHoldReady: false,
           outputHoldDeadline: null,
           outputHoldTimer: null,
           outputPaused: false,
@@ -1379,6 +1421,15 @@ export class TerminalManagerRuntime extends EventEmitter<TerminalManagerEvents> 
         `Terminal is not running for thread: ${input.threadId}, terminal: ${input.terminalId}`,
       );
     }
+    // Automated terminal emulator replies (DECRPM, OSC 11 color reports, CPR,
+    // DA, focus reports) are not user typing: forward them to the PTY so the
+    // starting CLI gets its capability answers, without releasing an active
+    // resume hold or refreshing idle-sleep input timestamps.
+    if (isTerminalControlResponse(input.data)) {
+      session.process.write(input.data);
+      return;
+    }
+    const wasRunningSubprocess = session.hasRunningSubprocess;
     const nextIdentityState = consumeTerminalIdentityInput(session.pendingInputBuffer, input.data);
     session.pendingInputBuffer = nextIdentityState.buffer;
     if (nextIdentityState.identity?.cliKind && session.detectedCliKind === null) {
@@ -1397,6 +1448,21 @@ export class TerminalManagerRuntime extends EventEmitter<TerminalManagerEvents> 
       this.endOutputHold(session);
     }
     session.process.write(input.data);
+    // If the user explicitly typed a non-picker CLI resume command at an idle
+    // shell prompt (e.g. `agy --conversation <id>` or `agy -c`), hold its
+    // transcript repaint just like an auto-resume wake.
+    if (
+      !wasRunningSubprocess &&
+      !session.managedAgentRunning &&
+      nextIdentityState.submittedCommand
+    ) {
+      const explicitResumeCliKind = deriveExplicitResumeCliKind(
+        nextIdentityState.submittedCommand,
+      );
+      if (explicitResumeCliKind) {
+        this.beginOutputHold(session, resumeHoldOptionsForCliKind(explicitResumeCliKind));
+      }
+    }
   }
 
   async resize(raw: TerminalResizeInput): Promise<void> {
@@ -1470,6 +1536,9 @@ export class TerminalManagerRuntime extends EventEmitter<TerminalManagerEvents> 
           pendingOutputLength: 0,
           outputFlushTimer: null,
           outputHoldSettleMs: null,
+          outputHoldStartupSettleMs: null,
+          outputHoldWaitingForCliSession: false,
+          outputHoldReady: false,
           outputHoldDeadline: null,
           outputHoldTimer: null,
           outputPaused: false,
@@ -1831,6 +1900,14 @@ export class TerminalManagerRuntime extends EventEmitter<TerminalManagerEvents> 
       summary: cliMeta.summary,
       cwd: cliMeta.cwd,
     });
+    // The CLI has finished booting/connecting and attached to its session:
+    // transition any startup-phase output hold into its post-attach settle
+    // window so the hold releases promptly once the transcript burst ends.
+    if (session.outputHoldSettleMs !== null && !session.outputHoldReady) {
+      session.outputHoldReady = true;
+      session.outputHoldWaitingForCliSession = false;
+      this.scheduleOutputHoldRelease(session);
+    }
   }
 
   private onProcessData(session: TerminalSessionState, data: string): void {
@@ -1889,11 +1966,33 @@ export class TerminalManagerRuntime extends EventEmitter<TerminalManagerEvents> 
     }
     session.updatedAt = new Date().toISOString();
 
-    // Accumulate output and batch-emit at ~60 fps to reduce WS message volume.
-    session.pendingOutputChunks.push(data);
-    session.pendingOutputLength += data.length;
-
     if (session.outputHoldSettleMs !== null) {
+      // Forward pure non-printing terminal capability queries (DECRQM, OSC
+      // color queries, DSR, DA, Kitty query) immediately so the CLI does not
+      // stall on probe timeouts while output is held, and strip them from the
+      // held buffer so xterm does not answer them a second time on release.
+      const { queries, remainder } = splitTerminalQuerySequences(data);
+      if (queries.length > 0) {
+        this.emitEvent({
+          type: "output",
+          threadId: session.threadId,
+          terminalId: session.terminalId,
+          createdAt: new Date().toISOString(),
+          data: queries,
+        });
+      }
+      if (remainder.length > 0) {
+        session.pendingOutputChunks.push(remainder);
+        session.pendingOutputLength += remainder.length;
+        if (!session.outputHoldReady) {
+          const threshold = session.outputHoldWaitingForCliSession
+            ? OUTPUT_HOLD_CLI_SESSION_BYPASS_BYTES
+            : OUTPUT_HOLD_REPLAY_THRESHOLD_BYTES;
+          if (session.pendingOutputLength >= threshold) {
+            session.outputHoldReady = true;
+          }
+        }
+      }
       // Held output must not trip back-pressure: pausing the PTY would stall
       // the repaint, let the quiet period expire, and split the burst into
       // partial screens — exactly the flicker the hold exists to avoid. The
@@ -1905,6 +2004,10 @@ export class TerminalManagerRuntime extends EventEmitter<TerminalManagerEvents> 
       this.scheduleOutputHoldRelease(session);
       return;
     }
+
+    // Accumulate output and batch-emit at ~60 fps to reduce WS message volume.
+    session.pendingOutputChunks.push(data);
+    session.pendingOutputLength += data.length;
 
     // Backpressure: pause PTY when the pending buffer grows too large.
     if (!session.outputPaused && session.pendingOutputLength >= OUTPUT_BUFFER_HIGH_WATERMARK) {
@@ -1926,8 +2029,18 @@ export class TerminalManagerRuntime extends EventEmitter<TerminalManagerEvents> 
    * Start (or restart) an output hold. See `holdOutputUntilQuiet` on the
    * service interface for why a resuming CLI needs one.
    */
-  private beginOutputHold(session: TerminalSessionState, settleMs: number, maxMs: number): void {
+  private beginOutputHold(
+    session: TerminalSessionState,
+    options: TerminalOutputHoldOptions,
+  ): void {
+    const settleMs = options.settleMs ?? DEFAULT_OUTPUT_HOLD_SETTLE_MS;
+    const maxMs = options.maxMs ?? DEFAULT_OUTPUT_HOLD_MAX_MS;
+    const startupSettleMs = options.startupSettleMs ?? null;
+    const waitForCliSession = options.waitForCliSession ?? false;
     session.outputHoldSettleMs = settleMs;
+    session.outputHoldStartupSettleMs = startupSettleMs;
+    session.outputHoldWaitingForCliSession = waitForCliSession;
+    session.outputHoldReady = startupSettleMs === null && !waitForCliSession;
     session.outputHoldDeadline = Date.now() + maxMs;
     if (session.outputFlushTimer !== null) {
       clearTimeout(session.outputFlushTimer);
@@ -1937,7 +2050,10 @@ export class TerminalManagerRuntime extends EventEmitter<TerminalManagerEvents> 
   }
 
   private scheduleOutputHoldRelease(session: TerminalSessionState): void {
-    const settleMs = session.outputHoldSettleMs;
+    const settleMs =
+      !session.outputHoldReady && session.outputHoldStartupSettleMs !== null
+        ? session.outputHoldStartupSettleMs
+        : session.outputHoldSettleMs;
     if (settleMs === null) return;
     if (session.outputHoldTimer !== null) {
       clearTimeout(session.outputHoldTimer);
@@ -1966,6 +2082,9 @@ export class TerminalManagerRuntime extends EventEmitter<TerminalManagerEvents> 
       session.outputHoldTimer = null;
     }
     session.outputHoldSettleMs = null;
+    session.outputHoldStartupSettleMs = null;
+    session.outputHoldWaitingForCliSession = false;
+    session.outputHoldReady = false;
     session.outputHoldDeadline = null;
     this.flushOutputBuffer(session);
   }
@@ -1973,11 +2092,7 @@ export class TerminalManagerRuntime extends EventEmitter<TerminalManagerEvents> 
   holdOutputUntilQuiet(input: TerminalOutputHoldInput): void {
     const session = this.sessions.get(toSessionKey(input.threadId, input.terminalId));
     if (!session || !session.process) return;
-    this.beginOutputHold(
-      session,
-      input.settleMs ?? DEFAULT_OUTPUT_HOLD_SETTLE_MS,
-      input.maxMs ?? DEFAULT_OUTPUT_HOLD_MAX_MS,
-    );
+    this.beginOutputHold(session, input);
   }
 
   private flushOutputBuffer(session: TerminalSessionState): void {

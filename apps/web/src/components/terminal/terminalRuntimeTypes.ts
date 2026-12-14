@@ -65,12 +65,16 @@ export interface TerminalRuntimeEntry {
    */
   slept: boolean;
   /**
-   * Timer that drops the resumed CLI's transcript repaint out of scrollback
-   * once the wake burst settles, or null when no wake is in progress.
+   * Timer that restores scrollback after a resumed CLI's transcript repaint
+   * settles, or null when no wake is in progress.
    */
   resumeTrimTimer: number | null;
-  /** Wall-clock ms after which the wake window closes untrimmed. */
+  /** Wall-clock ms after which the wake window closes and restores scrollback. */
   resumeTrimDeadline: number;
+  /** True once visible resumed output has arrived during the current wake window. */
+  resumeTrimSawOutput: boolean;
+  /** True while `api.terminal.open` is awaiting its initial snapshot response. */
+  openInFlight: boolean;
   opened: boolean;
   disposed: boolean;
   resizeObserver: ResizeObserver | null;

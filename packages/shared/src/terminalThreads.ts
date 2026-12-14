@@ -466,6 +466,90 @@ export function deriveTerminalCommandIdentity(command: string): TerminalCommandI
     : null;
 }
 
+// Detect when a shell command explicitly resumes a specific CLI conversation
+// (non-picker, interactive TUI) so the server can hold its initial transcript
+// repaint burst even when typed manually instead of auto-launched.
+export function deriveExplicitResumeCliKind(command: string): TerminalCliKind | null {
+  const strippedCommand = command.trim();
+  if (strippedCommand.length === 0) {
+    return null;
+  }
+  const baseTokens = stripShellPrefixes(tokenizeShellCommand(strippedCommand));
+  if (baseTokens.length === 0) {
+    return null;
+  }
+  const tokens = unwrapExecutorCommand(baseTokens);
+  const first = normalizeCommandToken(tokens[0] ?? "");
+  const cliKind = deriveCliKindFromNormalizedToken(first);
+  if (!cliKind) {
+    return null;
+  }
+  const args = tokens.slice(1);
+  if (args.length === 0) {
+    return null;
+  }
+  const hasPrintFlag = args.some(
+    (arg) =>
+      arg === "-p" ||
+      arg === "--print" ||
+      arg === "--prompt" ||
+      arg.startsWith("--print=") ||
+      arg.startsWith("--prompt="),
+  );
+  if (hasPrintFlag) {
+    return null;
+  }
+  if (cliKind === "antigravity") {
+    for (let index = 0; index < args.length; index += 1) {
+      const arg = args[index]!;
+      if (arg === "-c" || arg === "--continue") {
+        return "antigravity";
+      }
+      if (
+        (arg.startsWith("--conversation=") && arg.length > "--conversation=".length) ||
+        (arg.startsWith("--resume=") && arg.length > "--resume=".length)
+      ) {
+        return "antigravity";
+      }
+      if (arg === "--conversation" || arg === "--resume" || arg === "-r") {
+        const next = args[index + 1];
+        if (next && !next.startsWith("-")) {
+          return "antigravity";
+        }
+      }
+    }
+    return null;
+  }
+  if (isClaudeTerminalCliKind(cliKind) || cliKind === "grok") {
+    for (let index = 0; index < args.length; index += 1) {
+      const arg = args[index]!;
+      if (arg === "-c" || arg === "--continue") {
+        return cliKind;
+      }
+      if (arg.startsWith("--resume=") && arg.length > "--resume=".length) {
+        return cliKind;
+      }
+      if (arg === "--resume" || arg === "-r") {
+        const next = args[index + 1];
+        if (next && !next.startsWith("-")) {
+          return cliKind;
+        }
+      }
+    }
+    return null;
+  }
+  if (cliKind === "codex") {
+    const resumeIndex = args.indexOf("resume");
+    if (resumeIndex !== -1) {
+      const target = args[resumeIndex + 1];
+      if (target && !target.startsWith("-")) {
+        return "codex";
+      }
+    }
+  }
+  return null;
+}
+
 // Keep provider tabs sticky once a terminal is clearly a Codex/Claude session.
 // Free-form prompts inside the CLI should not downgrade the icon/title back to a generic shell command.
 export function reconcileTerminalCommandIdentity(
@@ -500,15 +584,20 @@ export function deriveTerminalTitleFromCommand(command: string): string | null {
 export function consumeTerminalIdentityInput(
   buffer: string,
   data: string,
-): { buffer: string; identity: TerminalCommandIdentity | null } {
+): { buffer: string; identity: TerminalCommandIdentity | null; submittedCommand: string | null } {
   if (data.includes("\u001b")) {
-    return { buffer, identity: null };
+    return { buffer, identity: null, submittedCommand: null };
   }
 
   let nextBuffer = buffer;
   let nextIdentity: TerminalCommandIdentity | null = null;
+  let submittedCommand: string | null = null;
   for (const char of data) {
     if (char === "\r" || char === "\n") {
+      const trimmed = nextBuffer.trim();
+      if (trimmed.length > 0) {
+        submittedCommand = trimmed;
+      }
       nextIdentity = deriveTerminalCommandIdentity(nextBuffer);
       nextBuffer = "";
       continue;
@@ -533,6 +622,7 @@ export function consumeTerminalIdentityInput(
   return {
     buffer: nextBuffer.slice(-MAX_TERMINAL_INPUT_BUFFER_LENGTH),
     identity: nextIdentity,
+    submittedCommand,
   };
 }
 

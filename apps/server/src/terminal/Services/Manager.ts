@@ -98,6 +98,19 @@ export interface TerminalSessionState {
    * null when output streams normally. See `holdOutputUntilQuiet`.
    */
   outputHoldSettleMs: number | null;
+  /**
+   * Longer quiet period used while waiting for a resuming CLI to finish
+   * booting/loading and start repainting (null when single-phase).
+   */
+  outputHoldStartupSettleMs: number | null;
+  /**
+   * True when the hold should wait for a `cli-session` signal (or large
+   * replay burst) before switching from `outputHoldStartupSettleMs` to
+   * `outputHoldSettleMs`.
+   */
+  outputHoldWaitingForCliSession: boolean;
+  /** True once the CLI has entered its active repaint phase for this hold. */
+  outputHoldReady: boolean;
   /** Wall-clock ms after which a hold is released even if output continues. */
   outputHoldDeadline: number | null;
   /** Timer handle for the pending quiet-period release. */
@@ -130,13 +143,53 @@ export interface TerminalSessionState {
   eventSinkBuffer: string;
 }
 
-export interface TerminalOutputHoldInput {
-  threadId: string;
-  terminalId: string;
-  /** Quiet period that releases the hold. Defaults to the manager's value. */
+export interface TerminalOutputHoldOptions {
+  /** Quiet period that releases the hold once output has started settling. */
   settleMs?: number;
+  /**
+   * Longer quiet period used while waiting for the CLI to finish booting and
+   * attach/begin repainting. Once the CLI signals readiness (via `cli-session`
+   * or substantial replay output), the hold switches to `settleMs`.
+   */
+  startupSettleMs?: number;
+  /**
+   * When true, keep the startup grace period active until a `cli-session`
+   * hook arrives (or a large replay burst / `startupSettleMs` elapses), so an
+   * early loading frame does not end the hold before transcript replay starts.
+   */
+  waitForCliSession?: boolean;
   /** Upper bound on the hold. Defaults to the manager's value. */
   maxMs?: number;
+}
+
+export interface TerminalOutputHoldInput extends TerminalOutputHoldOptions {
+  threadId: string;
+  terminalId: string;
+}
+
+/**
+ * Shared output-hold tuning for resuming a managed CLI session.
+ *
+ * Antigravity (`agy`) boots a large binary, connects to its language server,
+ * and hydrates the conversation before pushing scrollback, so it needs a
+ * longer startup grace and settle window than a fresh launch.
+ */
+export function resumeHoldOptionsForCliKind(
+  cliKind: TerminalCliKind,
+): TerminalOutputHoldOptions {
+  if (cliKind === "antigravity") {
+    return {
+      startupSettleMs: 4_000,
+      settleMs: 1_200,
+      waitForCliSession: true,
+      maxMs: 25_000,
+    };
+  }
+  return {
+    startupSettleMs: 2_500,
+    settleMs: 600,
+    maxMs: 20_000,
+  };
 }
 
 export interface ShellCandidate {

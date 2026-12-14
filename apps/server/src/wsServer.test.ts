@@ -225,10 +225,12 @@ class MockTerminalManager implements TerminalManagerShape {
     Effect.sync(() => true);
 
   readonly outputHolds: { threadId: string; terminalId: string }[] = [];
+  readonly outputHoldInputs: Parameters<TerminalManagerShape["holdOutputUntilQuiet"]>[0][] = [];
 
   readonly holdOutputUntilQuiet: TerminalManagerShape["holdOutputUntilQuiet"] = (input) =>
     Effect.sync(() => {
       this.outputHolds.push({ threadId: input.threadId, terminalId: input.terminalId });
+      this.outputHoldInputs.push(input);
     });
 
   readonly subscribe: TerminalManagerShape["subscribe"] = (listener) =>
@@ -3018,6 +3020,18 @@ describe("WebSocket Server", () => {
       "agy\r",
       "agy --conversation ec33ebf9-0cba-4100-8142-c61503f6c587\r",
     ]);
+    // Fresh launches use the short default hold; resuming an existing
+    // Antigravity conversation uses the extended startup + cli-session hold.
+    expect(terminalManager.outputHoldInputs[0]?.waitForCliSession).toBeUndefined();
+    expect(terminalManager.outputHoldInputs[1]?.waitForCliSession).toBeUndefined();
+    expect(terminalManager.outputHoldInputs[2]).toMatchObject({
+      threadId: "thread-antigravity",
+      terminalId: DEFAULT_TERMINAL_ID,
+      waitForCliSession: true,
+      startupSettleMs: 4_000,
+      settleMs: 1_200,
+      maxMs: 25_000,
+    });
   });
 
   it("auto-renames Antigravity threads from annotation files and respects manual titles", async () => {

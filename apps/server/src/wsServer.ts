@@ -81,7 +81,10 @@ import { CheckpointStore } from "./checkpointing/Services/CheckpointStore.ts";
 import { parseTurnDiffFilesFromUnifiedDiff } from "./checkpointing/Diffs.ts";
 import { isGitRepository } from "./git/isRepo.ts";
 import { GitManager } from "./git/Services/GitManager.ts";
-import { TerminalManager } from "./terminal/Services/Manager.ts";
+import {
+  resumeHoldOptionsForCliKind,
+  TerminalManager,
+} from "./terminal/Services/Manager.ts";
 import { Keybindings } from "./keybindings";
 import {
   browseWorkspaceEntries,
@@ -2639,21 +2642,28 @@ export const createServer = Effect.fn(function* (): Effect.fn.Return<
             return;
           }
           let initialCommand: string;
+          let isResumingSession = false;
           if (usesSessionIdLaunch(cliKind)) {
             const command = managedLaunchCommandNameForCliKind(cliKind);
+            isResumingSession = launched && Boolean(cliSessionId);
             initialCommand = launched
               ? `${command} --resume ${cliSessionId}`
               : `${command} --session-id ${cliSessionId}`;
           } else if (cliKind === "antigravity") {
             const command = managedLaunchCommandNameForCliKind(cliKind);
-            initialCommand =
-              launched && cliSessionId && ANTIGRAVITY_SESSION_ID_PATTERN.test(cliSessionId)
-                ? `${command} --conversation ${cliSessionId}`
-                : command;
+            isResumingSession = Boolean(
+              launched && cliSessionId && ANTIGRAVITY_SESSION_ID_PATTERN.test(cliSessionId),
+            );
+            initialCommand = isResumingSession
+              ? `${command} --conversation ${cliSessionId}`
+              : command;
           } else {
+            isResumingSession = Boolean(
+              launched && cliSessionId && CODEX_SESSION_ID_PATTERN.test(cliSessionId),
+            );
             initialCommand = !launched
               ? "codex"
-              : cliSessionId && CODEX_SESSION_ID_PATTERN.test(cliSessionId)
+              : isResumingSession
                 ? `codex resume ${cliSessionId}`
                 : "codex resume";
           }
@@ -2669,6 +2679,7 @@ export const createServer = Effect.fn(function* (): Effect.fn.Return<
           yield* terminalManager.holdOutputUntilQuiet({
             threadId: body.threadId,
             terminalId,
+            ...(isResumingSession ? resumeHoldOptionsForCliKind(cliKind) : {}),
           });
           if (!launched) {
             yield* projectionThreadRepository.markCliLaunchedOnce({

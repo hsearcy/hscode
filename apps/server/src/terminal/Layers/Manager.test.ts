@@ -757,6 +757,145 @@ describe("TerminalManager", () => {
     manager.dispose();
   });
 
+  it("forwards startup capability probes and ignores their replies without ending an output hold", async () => {
+    const { manager, ptyAdapter } = makeManager();
+    const outputs: string[] = [];
+    manager.on("event", (event) => {
+      if (event.type === "output") outputs.push(event.data);
+    });
+    await manager.open(openInput());
+    const process = ptyAdapter.processes[0];
+    expect(process).toBeDefined();
+    if (!process) return;
+
+    manager.holdOutputUntilQuiet({
+      threadId: "thread-1",
+      terminalId: "default",
+      settleMs: 80,
+      maxMs: 5_000,
+    });
+
+    // Antigravity emits DECRQM and OSC 11/7501 capability probes on boot.
+    const probes = "\u001b[?2026$p\u001b[?2027$p\u001b]7501;?\u0007\u001b]11;?\u0007";
+    process.emitData(probes);
+    expect(outputs).toEqual([probes]);
+
+    // xterm.js replies automatically: must reach the PTY without releasing the hold.
+    const replies = "\u001b[?2026;2$y\u001b[?2027;0$y\u001b]11;rgb:0000/0000/0000\u0007";
+    await manager.write({ threadId: "thread-1", data: replies });
+    expect(process.writes).toContain(replies);
+
+    // Subsequent transcript repaint stays held and releases as one batch
+    // without re-sending the already-forwarded probes.
+    process.emitData("replay-part-1");
+    process.emitData("\u001b[?u");
+    process.emitData("replay-part-2");
+    expect(outputs).toEqual([probes, "\u001b[?u"]);
+
+    await waitFor(() => outputs.length >= 3);
+    expect(outputs).toEqual([probes, "\u001b[?u", "replay-part-1replay-part-2"]);
+
+    manager.dispose();
+  });
+
+  it("holds across a slow startup gap until cli-session arrives and then settles promptly", async () => {
+    const { manager, ptyAdapter, logsDir } = makeManager();
+    const outputs: string[] = [];
+    manager.on("event", (event) => {
+      if (event.type === "output") outputs.push(event.data);
+    });
+    await manager.open(openInput());
+    const process = ptyAdapter.processes[0];
+    expect(process).toBeDefined();
+    if (!process) return;
+
+    const sinkPath = `${historyLogPath(logsDir)}.events`;
+    await waitFor(() => fs.existsSync(sinkPath));
+
+    manager.holdOutputUntilQuiet({
+      threadId: "thread-1",
+      terminalId: "default",
+      startupSettleMs: 2_000,
+      settleMs: 60,
+      waitForCliSession: true,
+      maxMs: 10_000,
+    });
+
+    // Shell echo + small loading frame, followed by a pause longer than settleMs
+    // while the CLI connects to its daemon and hydrates the conversation.
+    process.emitData("agy --conversation conv-1\r\nLoading...");
+    await new Promise((resolve) => setTimeout(resolve, 140));
+    expect(outputs).toEqual([]);
+
+    // SessionStart hook writes CLI metadata to the event sink, transitioning out
+    // of startup grace; the subsequent transcript dump settles after settleMs.
+    const metaPayload = Buffer.from(
+      JSON.stringify({ cliKind: "antigravity", sessionId: "conv-1", summary: "", cwd: "/tmp" }),
+      "utf8",
+    ).toString("base64");
+    fs.appendFileSync(sinkPath, `\u001b]633;T3CODE_CLI_META=${metaPayload}\u0007\n`);
+    process.emitData("restored-transcript-final-screen");
+
+    await waitFor(() => outputs.length > 0, 2_000);
+    expect(outputs).toEqual([
+      "agy --conversation conv-1\r\nLoading...restored-transcript-final-screen",
+    ]);
+
+    manager.dispose();
+  });
+
+  it("transitions out of startup grace once a large transcript replay arrives even without hooks", async () => {
+    const { manager, ptyAdapter } = makeManager();
+    const outputs: string[] = [];
+    manager.on("event", (event) => {
+      if (event.type === "output") outputs.push(event.data);
+    });
+    await manager.open(openInput());
+    const process = ptyAdapter.processes[0];
+    expect(process).toBeDefined();
+    if (!process) return;
+
+    manager.holdOutputUntilQuiet({
+      threadId: "thread-1",
+      terminalId: "default",
+      startupSettleMs: 2_000,
+      settleMs: 60,
+      waitForCliSession: true,
+      maxMs: 10_000,
+    });
+
+    const bigReplay = "line\n".repeat(4_000); // > 16 KB
+    process.emitData(bigReplay);
+
+    await waitFor(() => outputs.length > 0, 1_000);
+    expect(outputs).toEqual([bigReplay]);
+
+    manager.dispose();
+  });
+
+  it("automatically holds output when manually submitting an explicit Antigravity resume command", async () => {
+    const { manager, ptyAdapter } = makeManager();
+    const outputs: string[] = [];
+    manager.on("event", (event) => {
+      if (event.type === "output") outputs.push(event.data);
+    });
+    await manager.open(openInput());
+    const process = ptyAdapter.processes[0];
+    expect(process).toBeDefined();
+    if (!process) return;
+
+    await manager.write({ threadId: "thread-1", data: "agy --conversation conv-123\r" });
+    process.emitData("agy --conversation conv-123\r\n");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(outputs).toEqual([]);
+
+    // User pressing a key still releases immediately.
+    await manager.write({ threadId: "thread-1", data: "q" });
+    expect(outputs).toEqual(["agy --conversation conv-123\r\n"]);
+
+    manager.dispose();
+  });
+
   it("strips mouse and focus reporting mode switches from persisted history", async () => {
     const { manager, ptyAdapter } = makeManager();
     await manager.open(openInput());

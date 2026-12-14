@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   defaultTerminalTitleForCliKind,
+  deriveExplicitResumeCliKind,
   deriveTerminalCommandIdentity,
   isTerminalTitleBusySignal,
   terminalCliKindFromValue,
@@ -59,5 +60,29 @@ describe("isTerminalTitleBusySignal", () => {
     expect(isTerminalTitleBusySignal("Reduce CI test suite time")).toBe(false);
     expect(isTerminalTitleBusySignal("\u2800 blank braille")).toBe(false);
     expect(isTerminalTitleBusySignal("")).toBe(false);
+  });
+});
+
+describe("deriveExplicitResumeCliKind", () => {
+  it("matches explicit non-picker CLI resume commands", () => {
+    expect(
+      deriveExplicitResumeCliKind("agy --conversation 63f902ba-918c-4432-a254-e914829d449d"),
+    ).toBe("antigravity");
+    expect(deriveExplicitResumeCliKind("agy --conversation=abc-123")).toBe("antigravity");
+    expect(deriveExplicitResumeCliKind("agy -r abc-123")).toBe("antigravity");
+    expect(deriveExplicitResumeCliKind("agy --resume abc-123")).toBe("antigravity");
+    expect(deriveExplicitResumeCliKind("agy -c")).toBe("antigravity");
+    expect(deriveExplicitResumeCliKind("agy --continue")).toBe("antigravity");
+    expect(deriveExplicitResumeCliKind("claude --resume session-1")).toBe("claude");
+    expect(deriveExplicitResumeCliKind("codex resume thread-1")).toBe("codex");
+  });
+
+  it("ignores fresh launches, interactive pickers, and print mode", () => {
+    expect(deriveExplicitResumeCliKind("agy")).toBeNull();
+    expect(deriveExplicitResumeCliKind("agy -r")).toBeNull();
+    expect(deriveExplicitResumeCliKind("agy --resume")).toBeNull();
+    expect(deriveExplicitResumeCliKind("agy --conversation abc -p hello")).toBeNull();
+    expect(deriveExplicitResumeCliKind("codex resume")).toBeNull();
+    expect(deriveExplicitResumeCliKind("git status")).toBeNull();
   });
 });
